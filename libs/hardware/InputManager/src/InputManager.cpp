@@ -2,20 +2,25 @@
 
 #include <algorithm>
 
+#include "Gt911PollGate.h"
 #include "MultiTouchGestureMath.h"
 
 #if FREEINK_CAP_TOUCH
 #include <Wire.h>
 #include <driver/gpio.h>
+#include <esp_rom_sys.h>
+
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
 #if FREEINK_DEVICE_MURPHY_M4
 #include <driver/i2c_master.h>
-#include <esp_rom_sys.h>
 #endif
 #endif
 #if FREEINK_DEVICE_PAPERMONO
 #include <PaperMonoBoard.h>
 #endif
-#if defined(TOUCH_PROBE_DEBUG)
+#if defined(TOUCH_PROBE_DEBUG) && !FREEINK_CAP_TOUCH
 #include <esp_rom_sys.h>
 
 #include <cstdarg>
@@ -44,8 +49,8 @@ const char* InputManager::BUTTON_NAMES[] = {"Back", "Confirm", "Left", "Right", 
 namespace {
 int absInt(const int value) { return value < 0 ? -value : value; }
 
-#if defined(TOUCH_PROBE_DEBUG)
-void touchDebugPrintf(const char* format, ...) {
+#if FREEINK_CAP_TOUCH || defined(TOUCH_PROBE_DEBUG)
+void touchLogPrintf(const char* format, ...) {
   char buf[192];
   va_list args;
   va_start(args, format);
@@ -63,6 +68,10 @@ void touchDebugPrintf(const char* format, ...) {
   }
 #endif
 }
+#endif
+
+#if defined(TOUCH_PROBE_DEBUG)
+#define touchDebugPrintf touchLogPrintf
 #endif
 }  // namespace
 
@@ -671,6 +680,7 @@ void InputManager::setTouchAsleep(const bool asleep) {
     return;
   }
   if (touchPower != TouchPower::Awake || touchPressed || touchHomeKeyDown) return;
+  detachGt911Irq();
   pinMode(t.irq, OUTPUT);
   digitalWrite(t.irq, LOW);
   Wire.beginTransmission(gt911Addr);
@@ -679,6 +689,7 @@ void InputManager::setTouchAsleep(const bool asleep) {
   Wire.write(0x05);
   if (Wire.endTransmission() != 0) {
     pinMode(t.irq, INPUT);  // command not taken: stay awake and keep polling
+    attachGt911Irq();
     return;
   }
   touchPower = TouchPower::Asleep;
@@ -1474,8 +1485,54 @@ void InputManager::pollFt5x06(const unsigned long now) {
 
 // --- GT911 (LilyGo) ---------------------------------------------------------
 
+namespace {
+// Latched by the GT911 INT pin ISR; must live in DRAM because the ISR runs from
+// IRAM while SPI flash cache can be suspended.
+DRAM_ATTR volatile bool gGt911IrqLatched = false;
+
+void IRAM_ATTR gt911IrqHandler() { gGt911IrqLatched = true; }
+}  // namespace
+
+void InputManager::detachGt911Irq() {
+  const int8_t irq = BoardConfig::ACTIVE.touch.irq;
+  if (gt911IrqAttached && irq >= 0) {
+    detachInterrupt(digitalPinToInterrupt(irq));
+  }
+  gt911IrqAttached = false;
+}
+
+void InputManager::attachGt911Irq() {
+  const int8_t irq = BoardConfig::ACTIVE.touch.irq;
+  if (irq < 0) {
+    gt911IrqAttached = false;
+    return;
+  }
+  detachGt911Irq();
+  pinMode(irq, INPUT);
+  const int trigger = (gt911IntMode == 1 || gt911IntMode == 2) ? FALLING : RISING;
+  attachInterrupt(digitalPinToInterrupt(irq), gt911IrqHandler, trigger);
+  gt911IrqAttached = true;
+  // Force one initial poll so any frame buffered before attach is drained.
+  gGt911IrqLatched = true;
+}
+
+void InputManager::initGt911Irq() {
+  static constexpr uint16_t REG_MODULE_SWITCH1 = 0x8055;
+  uint8_t modSwitch1 = 0;
+  if (gt911ReadReg(REG_MODULE_SWITCH1, &modSwitch1, 1)) {
+    // 0=rising edge, 1=falling edge, 2=low level, 3=high level.
+    gt911IntMode = modSwitch1 & 0x03;
+  } else {
+    gt911IntMode = 1;  // datasheet default: falling edge
+  }
+  attachGt911Irq();
+}
+
 void InputManager::beginGt911() {
   const auto& t = BoardConfig::ACTIVE.touch;
+  detachGt911Irq();
+  gt911FallbackMissedLogged = false;
+  gt911LastReadAt = millis();
 
   // Power the touch rail first (boards that gate it, e.g. Sticky's TOUCH_EN on
   // GPIO42). Active-high + settle, before the reset dance and I2C probe;
@@ -1537,11 +1594,17 @@ void InputManager::beginGt911() {
   }
 
   touchDataEnabled = (gt911Addr != 0);
+  if (touchDataEnabled) {
+    gt911ClearStatus();
+    initGt911Irq();
+    touchLogPrintf("[touch] GT911 addr=0x%02X intMode=%u irqPin=%d irqAttached=%d\n", gt911Addr, gt911IntMode, t.irq,
+                   static_cast<int>(gt911IrqAttached));
+  }
 #ifdef TOUCH_PROBE_DEBUG
   touchDebugPrintf(
-      "[touch] GT911 probe: addr=0x%02X enabled=%d (sda=%d scl=%d "
+      "[touch] GT911 probe: addr=0x%02X enabled=%d intMode=%u irqAttached=%d (sda=%d scl=%d "
       "cand=0x%02X/0x%02X)\n",
-      gt911Addr, touchDataEnabled, t.sda, t.scl, t.i2cAddress, t.i2cAddressAlt);
+      gt911Addr, touchDataEnabled, gt911IntMode, gt911IrqAttached, t.sda, t.scl, t.i2cAddress, t.i2cAddressAlt);
 #endif
 }
 
@@ -1834,14 +1897,44 @@ void InputManager::pollGt911(const unsigned long now) {
       uint8_t status = 0;
       if (gt911ReadReg(0x814E, &status, 1)) {
         gt911ClearStatus();
+        gt911LastReadAt = now;
+        attachGt911Irq();
       } else {
         beginGt911();
       }
     }
     return;
   }
+
+  // Capacitive home key long-press (status bit 0x10). Fire from the LATCHED
+  // down-state + wall clock, BEFORE the IRQ and buffer-ready gates below: a
+  // motionless hold stops producing new-data frames (and INT edges), so gating
+  // the hold timer on fresh frames would never let it cross the threshold.
+  if (touchHomeKeyDown && !touchHomeKeyLongFired && now - touchHomeKeyDownAt >= HOME_KEY_LONG_PRESS_MS) {
+    touchHomeKeyLongEvent = true;  // crossed the threshold (a hold shortcut)
+    touchHomeKeyLongFired = true;  // once per hold; also suppresses the release tap
+  }
+
+  // Skip idle I2C reads when no INT edge/level is pending, except for a slow
+  // 1.33 Hz (750 ms) safety fallback so a misbehaving INT line can never leave
+  // touch or the capacitive Home key dead. Keep polling at full rate while any
+  // contact or Home key is held so release frames are never missed.
+  const int8_t irqPin = BoardConfig::ACTIVE.touch.irq;
+  const bool levelActive = (gt911IntMode == 2 || gt911IntMode == 3) && irqPin >= 0 &&
+                           gt911_poll::isLevelActive(gt911IntMode, digitalRead(irqPin) == HIGH);
+  const bool irqPending = gGt911IrqLatched || levelActive;
+  const gt911_poll::Action pollAction =
+      gt911_poll::decidePoll(gt911IrqAttached, gGt911IrqLatched, levelActive, touchPressed || touchHomeKeyDown,
+                             static_cast<uint32_t>(now), static_cast<uint32_t>(gt911LastReadAt));
+  if (pollAction == gt911_poll::Action::Skip) {
+    return;
+  }
+  gGt911IrqLatched = false;
+  gt911LastReadAt = now;
+
   uint8_t status = 0;
   if (!gt911ReadReg(0x814E, &status, 1)) {
+    if (irqPending) gGt911IrqLatched = true;
     // Keep the last complete frame while the single-touch state remains
     // latched. Clearing only this snapshot makes a transient I2C failure look
     // like a multi-contact release to multi-touch consumers, which can split one
@@ -1850,18 +1943,14 @@ void InputManager::pollGt911(const unsigned long now) {
     return;
   }
 
-  // Capacitive home key long-press (status bit 0x10). Fire from the LATCHED
-  // down-state + wall clock, BEFORE the buffer-ready gate below: a motionless
-  // hold stops producing new-data frames (0x80 stays clear), so gating the hold
-  // timer on fresh frames would never let it cross the threshold. The
-  // press/release EDGES still come from fresh frames (handled after the gate).
-  if (touchHomeKeyDown && !touchHomeKeyLongFired && now - touchHomeKeyDownAt >= HOME_KEY_LONG_PRESS_MS) {
-    touchHomeKeyLongEvent = true;  // crossed the threshold (a hold shortcut)
-    touchHomeKeyLongFired = true;  // once per hold; also suppresses the release tap
-  }
-
   if (!(status & 0x80)) {  // buffer not ready
     return;
+  }
+
+  if (gt911_poll::shouldLogFallbackMiss(pollAction, gt911FallbackMissedLogged, status)) {
+    gt911FallbackMissedLogged = true;
+    touchLogPrintf("[touch] GT911 fallback poll caught frame without INT (status=0x%02X intMode=%u irqPin=%d)\n",
+                   status, gt911IntMode, irqPin);
   }
 
   // Home-key press/release edges (need a fresh frame). Short tap = primary

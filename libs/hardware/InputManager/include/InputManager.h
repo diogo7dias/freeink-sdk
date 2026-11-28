@@ -322,6 +322,9 @@ class InputManager {
   void beginGt911();
   bool gt911ReadReg(uint16_t reg, uint8_t* buf, uint8_t len);
   void gt911ClearStatus();
+  void initGt911Irq();
+  void attachGt911Irq();
+  void detachGt911Irq();
   void beginFt6336u();
   void pollFt6336u(unsigned long now);
 
@@ -371,10 +374,14 @@ class InputManager {
   TouchPower touchPower = TouchPower::Awake;
   unsigned long touchPowerAt = 0;  // Asleep: when it slept. WakeSync: when INT may be released.
 
-  bool touchDataEnabled = false;         // I2C up, controller present
-  uint8_t gt911Addr = 0;                 // resolved GT911 address (0 until probed)
-  unsigned long touchIrqPulseUntil = 0;  // synthesized-confirm window after a press
-  unsigned long touchReadAt = 0;         // next scheduled I2C poll
+  bool touchDataEnabled = false;           // I2C up, controller present
+  uint8_t gt911Addr = 0;                   // resolved GT911 address (0 until probed)
+  uint8_t gt911IntMode = 1;                // 0x8055[1:0]: 0=rising, 1=falling, 2=low, 3=high
+  bool gt911IrqAttached = false;           // true when GPIO INT ISR gates idle I2C reads
+  bool gt911FallbackMissedLogged = false;  // log at most once if fallback catches a frame INT missed
+  unsigned long gt911LastReadAt = 0;       // millis() of last 0x814E read (paces idle fallback)
+  unsigned long touchIrqPulseUntil = 0;    // synthesized-confirm window after a press
+  unsigned long touchReadAt = 0;           // next scheduled I2C poll
   unsigned long touchReleaseAt = 0;
   bool touchPressed = false;
   bool touchPressedEvent = false;
