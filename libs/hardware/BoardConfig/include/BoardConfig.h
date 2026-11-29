@@ -1560,7 +1560,7 @@ constexpr BoardProfile XTEINK_X4_CLASSIC = {
     // from NVS screenType. GPIO1 supplies the panel/peripheral rail.
     // {SCLK, MOSI, CS, DC, RST, BUSY, powerEnable}
     {12, 11, 13, 14, 10, 18, PIN_UNASSIGNED},
-    2000000,  // conservative bring-up clock; OEM operation is faster
+    10000000,  // displaySpiHz: 10 MHz, the Xteink default Free-Ink main runs the X4C at
     // SD SPI view retained only for consistency; the card mounts via the native SDMMC
     // block device (sdmmc field below). GPIO6 is its active-low enable; the stock mount
     // pulses HIGH->LOW and leaves it LOW while the card is in use.
@@ -1580,9 +1580,12 @@ constexpr BoardProfile XTEINK_X4_CLASSIC = {
     //     the physical Confirm/Back keys act as Up/Down.
     //   * Power=GPIO3. (GPIO4 is a non-interrupt input, role PENDING — not a button.)
     // {back, confirm, left, right, up, down, power, powerActiveHigh}
-    {9, 8, 2, 5, 0, 7, 3, false},
+    // back=GPIO9, confirm=GPIO8, left=GPIO5, right=GPIO2 (Free-Ink c9f7525, confirmed on hardware).
+    {9, 8, 5, 2, 0, 7, 3, false},
     PIN_UNASSIGNED,  // batteryAdc: uses the CW2017 gauge, not an ADC pin
-    21,              // batteryChargeStatus: GPIO21 STAT (carried from X4 Pro), active-HIGH (tail)
+    // batteryChargeStatus: unassigned, as on the X4 Pro. The STAT line is GPIO21 active-HIGH
+    // and BatteryMonitor reads this slot active-LOW; the firmware reads GPIO21 itself.
+    PIN_UNASSIGNED,
     2.0f,
     PIN_UNASSIGNED,  // usbDetect: native S3 USB detects the cable
     NO_TOUCH,        // no touchscreen — stock instantiates NoTouchDriver
@@ -1605,8 +1608,7 @@ constexpr BoardProfile XTEINK_X4_CLASSIC = {
     // not a power latch, and is initialized by EpdBus.
     {1, PIN_UNASSIGNED},
     0,  // displayControllerVariant: filled by the boot probe
-    {9, 7, 3, 7},  // bezel insets: carried from X4 Pro (same glass), pending measurement
-    true};  // batteryChargeStatusActiveHigh: GPIO21 STAT driven HIGH while charging
+    {9, 7, 3, 7}};  // bezel insets: carried from X4 Pro (same glass), pending measurement
 
 // Largest framebuffer (bytes) over the devices compiled into this build, derived
 // from the profiles above. The display facade sizes its static framebuffer to
