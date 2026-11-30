@@ -398,16 +398,16 @@ void Ssd1677Driver::powerOn(EpdBus& bus) {
   _isScreenOn = true;
 }
 
-void Ssd1677Driver::powerOffController(EpdBus& bus) {
+void Ssd1677Driver::powerOffController(EpdBus& bus, uint32_t settleMs) {
   if (!_isScreenOn) return;
   bus.cmd(CMD_BORDER_WAVEFORM);
   bus.data(_cfg.borderWaveformInit);  // X4 Pro: 0x80
   bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
   bus.data(0x03);  // ANALOG_OFF_PHASE | CLOCK_OFF
   bus.cmd(CMD_MASTER_ACTIVATION);
-  // Production X4 Pro power-off time. If BUSY remains asserted after the fixed
-  // interval, wait out the remainder before changing the state flag.
-  delay(200);
+  // If BUSY remains asserted after the fixed interval, wait out the remainder
+  // before changing the state flag.
+  delay(settleMs);
   bus.waitBusy(" display power-down");
   _isScreenOn = false;
 }

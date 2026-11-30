@@ -82,17 +82,7 @@ class Ssd1677Driver : public PanelDriver {
   // the bistable image intact. Waits on active-high BUSY directly instead of
   // powerOffController()'s fixed 200 ms deepSleep stall, which blocked main.cpp's
   // 2 s idle loop long enough to drop taps arriving right at the idle threshold.
-  void powerOff(EpdBus& bus) override {
-    if (!_isScreenOn) return;
-    bus.cmd(0x3C);  // CMD_BORDER_WAVEFORM
-    bus.data(_cfg.borderWaveformInit);
-    bus.cmd(0x22);   // CMD_DISPLAY_UPDATE_CTRL2
-    bus.data(0x03);  // ANALOG_OFF_PHASE | CLOCK_OFF
-    bus.cmd(0x20);   // CMD_MASTER_ACTIVATION
-    delay(1);
-    bus.waitBusy(" display power-down");
-    _isScreenOn = false;
-  }
+  void powerOff(EpdBus& bus) override { powerOffController(bus, 1); }
 
   void setFastQuality(FastQuality quality) override { _fastQuality = quality; }
   bool supportsFastTurbo() const override { return _cfg.allowFastTurbo; }
@@ -139,8 +129,9 @@ class Ssd1677Driver : public PanelDriver {
   // Blocking CLOCK_ON|ANALOG_ON activation; no-op when already powered.
   void powerOn(EpdBus& bus);
   // Documented SSD1677 analog/oscillator shutdown. Used after a 0xFC update
-  // when turnOff was requested and by deepSleep().
-  void powerOffController(EpdBus& bus);
+  // when turnOff was requested and by deepSleep(). settleMs is the fixed stall
+  // before the BUSY wait (200 ms production X4 Pro power-off time).
+  void powerOffController(EpdBus& bus, uint32_t settleMs = 200);
   void displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff, bool async);
 
   const Ssd1677Config& _cfg;
