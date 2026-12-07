@@ -20,6 +20,8 @@ class InputManager {
  public:
   InputManager();
   void begin();
+  // Release touch and park pins for deep sleep.
+  bool prepareForDeepSleep();
   uint8_t getState();
 
   // Call regularly from the main loop to update button and touch edge state.
@@ -196,6 +198,14 @@ class InputManager {
   // Cleared each #update().
   bool wasHomeKeyLongPressed() const;
 
+  // --- Slide switch (inert unless BoardConfig::ACTIVE.input.toggleSwitch is set)
+  bool hasToggleSwitch() const { return BoardConfig::ACTIVE.input.toggleSwitch >= 0; }
+  // Debounced switch position; begin() latches the boot position without
+  // raising a change event. False on boards without a switch.
+  bool isToggleSwitchOn() const { return toggleSwitchOn; }
+  // True for the one update() in which the debounced position changed.
+  bool wasToggleSwitchChanged() const { return toggleSwitchChangedEvent; }
+
   // Optional board hook for buttons that aren't direct GPIOs — e.g. a key
   // behind an I2C IO-expander (the LilyGo T5 S3 user button on its PCA9535). It
   // returns a (1<<BTN_*) bitmask that is OR'd into every update(); the board
@@ -327,6 +337,8 @@ class InputManager {
   void detachGt911Irq();
   void beginFt6336u();
   void pollFt6336u(unsigned long now);
+  void beginTma525c();               // Onyx Picco Parade TMA525C (I2C 0x24) init/reset
+  void pollTma525c(unsigned long now);
 
   enum class MultiTouchGestureState : uint8_t { Idle, Tracking, Blocked };
   struct TrackedTouchContact {
@@ -350,6 +362,12 @@ class InputManager {
   bool isMultiTouchTranslation(unsigned long now) const;
   bool classifyMultiTouchRotation(unsigned long now);
   void normalizeTouchPoint(uint16_t x, uint16_t y, float& nx, float& ny) const;
+
+  void updateToggleSwitch(unsigned long now);
+  bool toggleSwitchOn = false;
+  bool toggleSwitchRaw = false;
+  bool toggleSwitchChangedEvent = false;
+  unsigned long toggleSwitchRawSince = 0;
 
   uint8_t currentState;
   uint8_t lastState;
@@ -375,6 +393,9 @@ class InputManager {
   unsigned long touchPowerAt = 0;  // Asleep: when it slept. WakeSync: when INT may be released.
 
   bool touchDataEnabled = false;           // I2C up, controller present
+#if FREEINK_TOUCH_TMA525C
+  uint8_t piccoMaxContacts = 1;  // GET_SYSINFO-confirmed panel capability
+#endif
   uint8_t gt911Addr = 0;                   // resolved GT911 address (0 until probed)
   uint8_t gt911IntMode = 1;                // 0x8055[1:0]: 0=rising, 1=falling, 2=low, 3=high
   bool gt911IrqAttached = false;           // true when GPIO INT ISR gates idle I2C reads

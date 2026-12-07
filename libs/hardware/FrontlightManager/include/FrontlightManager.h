@@ -6,7 +6,7 @@
 // boards without one (e.g. Xteink X4/X3), so it is always safe to construct.
 //
 // Two topologies, selected purely by the board profile:
-//   * Single channel (de-link primary LED, LilyGo backlight, Murphy): one PWM pin
+//   * Single channel (Silkscreen primary LED, LilyGo backlight, Murphy): one PWM pin
 //     (frontlight.gpio). setColorTemperature() is a no-op.
 //   * Warm/cool pair (Xteink X4 Pro: cool=GPIO8, warm=GPIO9): two independent PWM
 //     channels. Overall brightness is the total light; color temperature splits that
@@ -35,6 +35,50 @@ class FrontlightManager {
   void off();
   void on();
 
+  // Two sleep paths, for two different questions. Both are kept: neither
+  // subsumes the other.
+  //
+  //   prepareForDeepSleep()  every board. Parks the pad at the LED's INACTIVE
+  //                          level, so it is correct on active-low lights too,
+  //                          and covers the PM1 path that has no ESP pad at all.
+  //   park()/releaseOnWake() LEDC boards built with FREEINK_FRONTLIGHT_LS. Also
+  //                          hands back the RC_FAST KEEP_ALIVE clock that keeps
+  //                          LIGHT sleep shallow, which is not a deep-sleep
+  //                          concern and is not what the other one does.
+
+  // Park the light for deep sleep: stop the PWM, then drive and LATCH the output
+  // pin(s) at the LED's inactive level (gpio_hold_en, so the level survives the
+  // sleep). Call it on the way into deep sleep, before the rails go down.
+  //
+  // Not the same as off(): off() writes a zero duty, but the pad is still owned
+  // by LEDC and sleep entry hands it to esp_sleep_config_gpio_isolate(), which
+  // floats it -- what the light does then is down to an external pull, a
+  // board-layout detail. A frontlight left lit is the single largest load a
+  // sleeping reader can carry, so it is driven off rather than assumed off.
+  // begin() releases the hold on the next boot.
+  void prepareForDeepSleep();
+
+  // Cut frontlight leakage through deep sleep: drive the LED pads LOW and hold
+  // them (so the level survives deep sleep via gpio_deep_sleep_hold_en), and
+  // release the LEDC KEEP_ALIVE clock. Call from the consumer's sleep path just
+  // before deep sleep. Only meaningful on LEDC frontlights (no-op otherwise).
+  // releaseOnWake() must be called at boot before begin() re-attaches the
+  // channels.
+  // Implemented only under FREEINK_FRONTLIGHT_LS, so guard the declarations to
+  // match (otherwise boards without it get an undefined reference at link time).
+#ifdef FREEINK_FRONTLIGHT_LS
+  void park();
+
+  // Undo park() at boot so begin() can re-attach the LEDC channels. The release is
+  // UNCONDITIONAL: park() latches a digital pad hold that survives deep sleep AND
+  // the wake reset, while _lsParked (a DRAM flag) is lost on reset — so after a
+  // wake the hold is still present even though _lsParked reads false. Releasing
+  // unconditionally (gpio_hold_dis on a non-held pad is a harmless no-op) is the
+  // only way to guarantee the held pad is cleared; every other driver releases
+  // holds unconditionally before driving for this reason.
+  void releaseOnWake();
+#endif
+
   // Warm/cool mix, 0 = fully cool, 100 = fully warm, 50 = neutral. Only meaningful on a
   // two-channel board (hasColorTemperature()); a no-op on single-channel frontlights.
   void setColorTemperature(uint8_t warmPercent);
@@ -42,6 +86,10 @@ class FrontlightManager {
   bool present() const {
 #if FREEINK_CAP_FRONTLIGHT
     // A PMIC-driven frontlight (Paper Mono: PM1 PWM0 -> AW9967) has no ESP
+#if FREEINK_DEVICE_PICCO
+    // Picco's dual-channel I2C LED driver is present only after begin() gets an ACK.
+    if (BoardConfig::ACTIVE.board == BoardConfig::Board::Picco && BoardConfig::hasI2cFrontlight()) return _begun;
+#endif
     // GPIO, so viaPm1Pwm counts as present alongside the LEDC-pin boards.
     return BoardConfig::ACTIVE.frontlight.gpio != BoardConfig::PIN_UNASSIGNED ||
            BoardConfig::ACTIVE.frontlight.viaPm1Pwm;
@@ -53,6 +101,11 @@ class FrontlightManager {
   // True when the board wires a second (warm) channel, so setColorTemperature() does
   // something. False on single-channel frontlights and on boards with none.
   bool hasColorTemperature() const {
+#if FREEINK_DEVICE_PICCO && FREEINK_CAP_FRONTLIGHT
+    if (BoardConfig::ACTIVE.board == BoardConfig::Board::Picco) {
+      return present() && BoardConfig::hasColorTemperatureFrontlight();
+    }
+#endif
 #if FREEINK_CAP_WARMLIGHT
     return BoardConfig::ACTIVE.frontlight.gpio != BoardConfig::PIN_UNASSIGNED &&
            BoardConfig::ACTIVE.frontlight.gpioWarm != BoardConfig::PIN_UNASSIGNED;
@@ -69,6 +122,13 @@ class FrontlightManager {
 #if FREEINK_CAP_FRONTLIGHT
   // Recompute and write both channels from _brightness + _warmPercent.
   void apply();
+#if FREEINK_DEVICE_PICCO
+  // Picco dual-channel warm/cool I2C LED driver helpers — see FrontlightManager.cpp.
+  bool piccoWrite(uint8_t reg, uint8_t value);
+  bool piccoUpdate(uint8_t reg, uint8_t mask, uint8_t value);
+  bool configurePicco();
+  void applyPicco();
+#endif
 #endif
 #ifdef FREEINK_FRONTLIGHT_LS
   // Keep RC_FAST powered through light sleep only while the light is actually
@@ -78,14 +138,21 @@ class FrontlightManager {
   // re-arms it on 0<->nonzero total-duty transitions, so dark idle sleeps at
   // full depth.
   void updateLsKeepAlive(bool lit);
-  bool _lsAttachOk = false;         // both channel attaches succeeded (refcount is balanced)
-  bool _lsKeepAliveArmed = false;   // our own +1 on the RC_FAST sleep sub-mode is active
+  bool _lsAttachOk = false;        // both channel attaches succeeded (refcount is balanced)
+  bool _lsKeepAliveArmed = false;  // our own +1 on the RC_FAST sleep sub-mode is active
+  bool _lsParked = false;          // park() has driven + held the frontlight pads LOW
 #endif
 
   bool _begun = false;
+#if FREEINK_DEVICE_PICCO
+  bool _i2cConfigured = false;
+#endif
   uint8_t _brightness = 0;
   uint8_t _brightnessLevel = 0;
   bool _useLevel = false;
+  // Duty written by the previous apply(); 0 = the light was off. The off->on
+  // edge is what arms the boost kick-start (see apply()).
+  uint32_t _lastTotalDuty = 0;
   uint8_t _lastBrightness = 50;
   uint8_t _warmPercent = 50;  // neutral by default
 };

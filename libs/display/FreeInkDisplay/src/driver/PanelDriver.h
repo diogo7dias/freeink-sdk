@@ -14,6 +14,7 @@
 
 #include <Arduino.h>
 
+#include "../../include/GrayscaleCapabilities.h"
 #include "../bus/EpdBus.h"
 
 namespace freeink {
@@ -37,6 +38,9 @@ struct PanelGeometry {
 class PanelDriver {
  public:
   virtual ~PanelDriver() = default;
+
+  // Stable controller/backend identity, independent of board defaults.
+  virtual const char* controllerName() const { return nullptr; }
 
   // --- bus configuration (consumed by the facade before begin()) ---
   virtual uint32_t spiHz() const = 0;
@@ -80,6 +84,9 @@ class PanelDriver {
   // --- lifecycle ---
   virtual void begin(EpdBus& bus) = 0;
   virtual void deepSleep(EpdBus& bus) = 0;
+  // Called only after the host's complete frame (including grayscale) finishes.
+  // Retain controller RAM and the partial-refresh baseline; never reset/sleep.
+  virtual void powerOffBetweenFrames(EpdBus& bus) { (void)bus; }
 
   // Drop the panel's high-voltage rails without putting the controller to sleep.
   //
@@ -146,13 +153,18 @@ class PanelDriver {
   virtual void seedPreviousFrame(EpdBus& bus, const uint8_t* buf) { (void)bus; (void)buf; }
 
   // --- grayscale (dual-plane LSB/MSB) ---
-  virtual bool supportsStripGrayscale() const { return false; }
+  virtual GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const {
+    (void)mode;
+    return {};
+  }
+  virtual bool supportsStripGrayscale() const { return grayscaleCapabilities().stripUploads; }
+  virtual bool supportsAsyncGrayscaleBase() const { return grayscaleCapabilities().asyncBase; }
   // True when displayGrayscaleBase() DEFERS the base activation so the gray
   // planes join it in a single waveform (Paper Mono). Hosts should then route the
   // grayscale base through displayGrayscaleBase() instead of display(): a
   // separate B/W refresh first makes the gray pass re-drive the whole text
   // body through the custom LUT's kick phases (a visible flash).
-  virtual bool combinesGrayscaleBase() const { return false; }
+  virtual bool combinesGrayscaleBase() const { return grayscaleCapabilities().base == GrayscaleBase::Combined; }
   // Display `fb` as the base frame for a grayscale overlay that follows.
   // X3 runs the OEM pipeline (the "AA-pre-BW(mid)" bank as a differential
   // base update with calibrated drives); panels without a dedicated base
@@ -160,6 +172,15 @@ class PanelDriver {
   // their previous behavior.
   virtual void displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
     display(bus, fb, nullptr, fallback, turnOff);
+  }
+  virtual bool supportsDeferredGrayscaleBase() const { return false; }
+  virtual bool displayGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
+    beginGrayscale(bus, fb, GrayscaleMode::Overlay, fallback, turnOff);
+    return false;
+  }
+  virtual void beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) {
+    (void)mode;
+    displayGrayscaleBase(bus, fb, fallback, turnOff);
   }
 
   // Grayscale preconditioning settle pass (OEM X3 "AA-pre-BW(mid)"), windowed
@@ -174,7 +195,7 @@ class PanelDriver {
   // Host-retained selector planes can be copied and encoded while the previous
   // B/W waveform is BUSY. Drivers returning true must not touch SPI in either
   // writeGrayscalePlaneStrip() or prepareGrayscaleTarget().
-  virtual bool supportsBusyGrayscaleStaging() const { return false; }
+  virtual bool supportsBusyGrayscaleStaging() const { return grayscaleCapabilities().stagingWhileBusy; }
   virtual void writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
                                         uint16_t numRows) {
     (void)bus; (void)plane; (void)rows; (void)yStart; (void)numRows;
@@ -197,9 +218,36 @@ class PanelDriver {
     displayGray(bus, fb, false, nullptr, true);
   }
   virtual void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) { (void)bus; (void)bw; }
+  virtual bool canUpdateGrayscaleWindow() const { return false; }
+  virtual bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w,
+                                      uint16_t h) {
+    (void)bus;
+    (void)fb;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    return false;
+  }
+  virtual bool displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w,
+                                               uint16_t h) {
+    (void)bus;
+    (void)fb;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    return false;
+  }
 
   // --- optional, controller-specific hooks (no-op by default) ---
   virtual void requestResync(uint8_t settlePasses) { (void)settlePasses; }
+  virtual void setReaderRefresh(bool reading) { (void)reading; }
+  virtual void setOverlayFullTone(bool fullTone) { (void)fullTone; }
+  virtual void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) {
+    (void)hook;
+    (void)ctx;
+  }
   virtual void skipInitialResync() {}
   // Content-polarity hint: true while the facade is rendering inverted (dark
   // background) frames. Differential drivers idle unchanged pixels, so on a
@@ -208,6 +256,7 @@ class PanelDriver {
   // non-flashing. Drivers may use this to widen their drive set (re-blacken
   // the unchanged background each update) or bias their deghost direction.
   virtual void setBackgroundHint(bool darkBackground) { (void)darkBackground; }
+  virtual bool grayscaleWhileInverted() const { return false; }
   // One-shot: the next FAST drives EVERY pixel toward its target instead of only the
   // pixels that differ from the controller's old plane — the same complement-old-plane
   // mechanism the dark-background hint uses, applied once. For a host that knows the
@@ -268,6 +317,7 @@ class PanelDriver {
   // Interrupted-refresh cutoff tuning (ED2208: where the gate scan freezes).
   virtual void setFastRefreshCutoffMs(uint16_t ms) { (void)ms; }
   virtual uint16_t fastRefreshCutoffMs() const { return 0; }
+  virtual void setHoldPeriodicFull(bool hold) { (void)hold; }
   virtual void grayscaleRevert(EpdBus& bus, const uint8_t* fb) { (void)bus; (void)fb; }
   virtual void setCustomLut(EpdBus& bus, bool enabled, const unsigned char* data) { (void)bus; (void)enabled; (void)data; }
 };

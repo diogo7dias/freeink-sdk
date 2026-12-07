@@ -104,7 +104,7 @@ void EpdBus::begin(const EpdPins& pins, uint32_t spiHz, BusyPolarity busy, int8_
     gpio_hold_dis(static_cast<gpio_num_t>(pins.rst));
     pinMode(pins.rst, OUTPUT);
   }
-  pinMode(pins.busy, busy == BusyPolarity::ActiveLow ? INPUT_PULLUP : INPUT);
+  pinMode(pins.busy, (busy == BusyPolarity::ActiveLow || busy == BusyPolarity::ActiveLowReady) ? INPUT_PULLUP : INPUT);
   if (_coCs >= 0) {
     pinMode(_coCs, OUTPUT);
     digitalWrite(_coCs, HIGH);
@@ -239,9 +239,10 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
       }
       if (millis() - start > 30000) break;
     }
-  } else if (p == BusyPolarity::ActiveLow) {
+  } else if (p == BusyPolarity::ActiveLow || p == BusyPolarity::ActiveLowReady) {
+    if (p == BusyPolarity::ActiveLowReady) delay(1);
     bool busy = digitalRead(_pins.busy) == LOW;
-    if (!busy) {
+    if (!busy && p == BusyPolarity::ActiveLow) {
       while (millis() - start < 100) {
         if (digitalRead(_pins.busy) == LOW) {
           busy = true;
@@ -401,7 +402,8 @@ void EpdBus::waitRefreshComplete(const char* tag) {
         delayMicroseconds(200);
       }
     }
-    waitBusy(tag);
+    const BusyPolarity refreshPolarity = _busy == BusyPolarity::ActiveLowReady ? BusyPolarity::ActiveLow : _busy;
+    waitBusy(refreshPolarity, tag);
     return;
   }
   // ISR-driven completion wait: sleep the task on a semaphore and wake on the

@@ -6,9 +6,13 @@
 #include "MultiTouchGestureMath.h"
 
 #if FREEINK_CAP_TOUCH
+#include <I2cBusLock.h>
 #include <Wire.h>
 #include <driver/gpio.h>
 #include <esp_rom_sys.h>
+#if FREEINK_DEVICE_PICCO
+#include <driver/rtc_io.h>
+#endif
 
 #include <cstdarg>
 #include <cstdio>
@@ -58,6 +62,7 @@ void touchLogPrintf(const char* format, ...) {
   va_end(args);
   if (len < 0) return;
   const size_t n = strnlen(buf, sizeof(buf));
+#if defined(ESP_PLATFORM)
 #if FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_USB_CDC_WRITE
   Serial.write(reinterpret_cast<const uint8_t*>(buf), n);
 #elif FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF
@@ -66,6 +71,9 @@ void touchLogPrintf(const char* format, ...) {
   if (Serial) {
     Serial.print(buf);
   }
+#endif
+#else
+  (void)n;
 #endif
 }
 #endif
@@ -96,6 +104,16 @@ InputManager::InputManager()
       twoButtonLongPressActive(false) {}
 
 void InputManager::begin() {
+#if FREEINK_DEVICE_PICCO
+  // pinMode preserves wake interrupt types; a held polled button must not trigger a level ISR.
+  if (BoardConfig::isPicco() && BoardConfig::ACTIVE.input.power >= 0) {
+    detachInterrupt(BoardConfig::ACTIVE.input.power);
+  }
+#endif
+  if (hasToggleSwitch()) {
+    pinMode(BoardConfig::ACTIVE.input.toggleSwitch, INPUT_PULLUP);
+    toggleSwitchOn = toggleSwitchRaw = digitalRead(BoardConfig::ACTIVE.input.toggleSwitch) == LOW;
+  }
   if (BoardConfig::ACTIVE.inputStyle == BoardConfig::InputStyle::XteinkAdcLadder) {
     pinMode(BUTTON_ADC_PIN_1, INPUT);
     pinMode(BUTTON_ADC_PIN_2, INPUT);
@@ -107,12 +125,14 @@ void InputManager::begin() {
 
   const int8_t pins[] = {BoardConfig::ACTIVE.input.back, BoardConfig::ACTIVE.input.confirm,
                          BoardConfig::ACTIVE.input.left, BoardConfig::ACTIVE.input.right,
-                         BoardConfig::ACTIVE.input.up,   BoardConfig::ACTIVE.input.down,
-                         BoardConfig::ACTIVE.input.power};
+                         BoardConfig::ACTIVE.input.up,   BoardConfig::ACTIVE.input.down};
   for (const int8_t pin : pins) {
     if (pin >= 0) {
       pinMode(pin, INPUT_PULLUP);
     }
+  }
+  if (BoardConfig::ACTIVE.input.power >= 0) {
+    pinMode(BoardConfig::ACTIVE.input.power, BoardConfig::ACTIVE.input.powerActiveHigh ? INPUT_PULLDOWN : INPUT_PULLUP);
   }
   beginTouch();
 }
@@ -178,6 +198,46 @@ uint8_t InputManager::getState() {
 }
 
 InputManager::ButtonHook InputManager::s_buttonHook = nullptr;
+
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_TMA525C
+namespace {
+uint16_t piccoReadReport(uint8_t addr, uint8_t* buf, uint16_t cap);
+bool piccoWaitInt(int8_t irq, unsigned long timeoutMs);
+}  // namespace
+#endif
+
+bool InputManager::prepareForDeepSleep() {
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_TMA525C
+  if (const auto& t = BoardConfig::ACTIVE.touch;
+      t.controller == BoardConfig::TouchController::Tma525c && t.i2cAddress != 0) {
+    // Stock FUN_4200c730: SET_POWER(SLEEP) to command register 0x0005, wait
+    // for the response, then pull RST/INT/GPIO12 down. deepSleep() floats the
+    // digital pad config, so the pulldowns are set in the RTC domain.
+    static const uint8_t sleepCmd[] = {0x05, 0x00, 0x01, 0x08};
+    bool ok = false;
+    {
+      const freeink::I2cBusLock busLock;
+      Wire.beginTransmission(t.i2cAddress);
+      Wire.write(sleepCmd, sizeof(sleepCmd));
+      ok = Wire.endTransmission() == 0;
+    }
+    uint8_t buf[16];
+    if (ok && piccoWaitInt(t.irq, 500)) piccoReadReport(t.i2cAddress, buf, sizeof(buf));
+    if (t.irq >= 0) detachInterrupt(t.irq);
+    for (const int8_t pin : {t.reset, t.irq, int8_t(12)}) {
+      if (pin < 0) continue;
+      const auto g = static_cast<gpio_num_t>(pin);
+      rtc_gpio_init(g);
+      rtc_gpio_set_direction(g, RTC_GPIO_MODE_INPUT_ONLY);
+      rtc_gpio_pullup_dis(g);
+      rtc_gpio_pulldown_en(g);
+    }
+    touchDataEnabled = false;
+    return ok;
+  }
+#endif
+  return true;
+}
 
 void InputManager::beginAsync(const uint8_t taskPriority, const uint32_t pollMs, const uint8_t queueLen) {
   if (_asyncTask) return;  // already running
@@ -285,7 +345,7 @@ uint8_t InputManager::getDigitalState() const {
   if (isDigitalPressed(BoardConfig::ACTIVE.input.right)) state |= (1 << BTN_RIGHT);
   if (isDigitalPressed(BoardConfig::ACTIVE.input.up)) state |= (1 << BTN_UP);
   if (isDigitalPressed(BoardConfig::ACTIVE.input.down)) state |= (1 << BTN_DOWN);
-  if (isDigitalPressed(BoardConfig::ACTIVE.input.power) &&
+  if (isPowerButtonPhysicallyPressed() &&
       BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::DigitalConfirmBackHold &&
       BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::DigitalConfirmPowerHold) {
     state |= (1 << BTN_POWER);
@@ -468,6 +528,7 @@ void InputManager::update() {
   touchHomeKeyEvent = false;
   touchHomeKeyTapEvent = false;
   touchHomeKeyLongEvent = false;
+  updateToggleSwitch(currentTime);
 
   if (BoardConfig::ACTIVE.inputStyle == BoardConfig::InputStyle::DigitalConfirmBackHold) {
     updateConfirmBackHold(currentTime);
@@ -494,6 +555,19 @@ void InputManager::update() {
     if (state != currentState) {
       applyStateChange(state, currentTime);
     }
+  }
+}
+
+void InputManager::updateToggleSwitch(const unsigned long now) {
+  toggleSwitchChangedEvent = false;
+  if (!hasToggleSwitch()) return;
+  const bool raw = digitalRead(BoardConfig::ACTIVE.input.toggleSwitch) == LOW;
+  if (raw != toggleSwitchRaw) {
+    toggleSwitchRaw = raw;
+    toggleSwitchRawSince = now;
+  } else if (raw != toggleSwitchOn && now - toggleSwitchRawSince > DEBOUNCE_DELAY) {
+    toggleSwitchOn = raw;
+    toggleSwitchChangedEvent = true;
   }
 }
 
@@ -566,7 +640,11 @@ InputManager::TouchPoint InputManager::getTouchPoint() const { return touchPoint
 
 bool InputManager::supportsMultiTouch() const {
 #if FREEINK_CAP_TOUCH
-  return touchDataEnabled && BoardConfig::ACTIVE.touch.controller == BoardConfig::TouchController::Gt911;
+  if (!touchDataEnabled) return false;
+#if FREEINK_TOUCH_TMA525C
+  if (BoardConfig::ACTIVE.touch.controller == BoardConfig::TouchController::Tma525c) return piccoMaxContacts >= 2;
+#endif
+  return BoardConfig::ACTIVE.touch.controller == BoardConfig::TouchController::Gt911;
 #else
   return false;
 #endif
@@ -1153,6 +1231,12 @@ void InputManager::beginTouch() {
     beginFt6336u();
     return;
   }
+#if FREEINK_TOUCH_TMA525C
+  if (t.controller == BoardConfig::TouchController::Tma525c) {
+    beginTma525c();
+    return;
+  }
+#endif
   // CHSC6x: I2C bus only. The IRQ is left unconfigured — it's a brief pulse on
   // this controller, so detection polls I2C and gates on the frame's touch bit
   // instead (see decodeChsc6xFrame / updateTouchFromIrq).
@@ -1188,6 +1272,10 @@ uint8_t InputManager::serviceTouch() {
     pollFt5x06(now);
   } else if (t.controller == BoardConfig::TouchController::Ft6336u) {
     pollFt6336u(now);
+#if FREEINK_TOUCH_TMA525C
+  } else if (t.controller == BoardConfig::TouchController::Tma525c) {
+    pollTma525c(now);
+#endif
   } else {
     updateTouchFromIrq(now, 0);  // detection polls I2C; the IRQ is unused now
     // Synthesized confirm tracks an actually-detected press, not the IRQ line.
@@ -1876,6 +1964,304 @@ void InputManager::pollFt6336u(const unsigned long now) {
     touchPoint.valid = false;
   }
 }
+
+// --- Onyx Picco: Parade/Cypress TMA525C (PIP protocol) -----------------------
+// Recovered from the stock firmware (build 2912, "TMA525C" driver). Every read is
+// a 2-byte little-endian length followed by a re-read of the whole report from its
+// start; a zero length means nothing pending. Touch reports (report ID 0x01)
+// carry the record count in byte 5 bits 0-4 and 10-byte records from byte 7:
+// rec[1] bits 0-4 = touch ID, bits 5-6 = event (3 = lift-off), rec[2..3] = X,
+// rec[4..5] = Y (LE). Stock inverts both against the native 480x800 portrait
+// digitizer (x = 480 - X, y = 800 - Y).
+#if FREEINK_TOUCH_TMA525C
+// Include after touchLogPrintf so host Logging.h Serial poison macro cannot shadow Arduino Serial there.
+#include <Logging.h>
+namespace {
+constexpr uint16_t PICCO_TOUCH_W = 480;
+constexpr uint16_t PICCO_TOUCH_H = 800;
+constexpr uint8_t PICCO_REPORT_TOUCH = 0x01;
+constexpr uint8_t PICCO_MODE_APP = 0xF7;
+constexpr uint8_t PICCO_MODE_BOOTLOADER = 0xFF;
+constexpr unsigned long PICCO_TOUCH_STALE_MS = 3000;
+
+// One PIP report into buf (at most cap bytes); returns its length, 0 if none.
+uint16_t piccoReadReport(uint8_t addr, uint8_t* buf, uint16_t cap) {
+  const freeink::I2cBusLock busLock;
+  if (Wire.requestFrom(addr, static_cast<uint8_t>(2), static_cast<uint8_t>(true)) != 2) return 0;
+  const uint8_t low = Wire.read();
+  const uint16_t len = low | (static_cast<uint16_t>(Wire.read()) << 8);
+  if (len < 2 || len > cap) return 0;
+  const uint8_t got = Wire.requestFrom(addr, static_cast<uint8_t>(len), static_cast<uint8_t>(true));
+  for (uint8_t i = 0; i < got; ++i) buf[i] = Wire.read();
+  return got == len ? len : 0;
+}
+
+bool piccoWaitInt(int8_t irq, unsigned long timeoutMs) {
+  const unsigned long start = millis();
+  while (irq >= 0 && digitalRead(irq) != LOW) {
+    if (millis() - start > timeoutMs) return false;
+    delay(1);
+  }
+  return true;
+}
+
+// CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF): the PIP bootloader packet CRC.
+uint16_t piccoCrc(const uint8_t* p, size_t n) {
+  uint16_t crc = 0xFFFF;
+  while (n--) {
+    crc ^= static_cast<uint16_t>(*p++) << 8;
+    for (uint8_t b = 0; b < 8; ++b) crc = (crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1;
+  }
+  return crc;
+}
+}  // namespace
+
+void InputManager::beginTma525c() {
+  piccoMaxContacts = 1;
+  const auto& t = BoardConfig::ACTIVE.touch;
+  if (t.sda < 0 || t.scl < 0 || t.i2cAddress == 0) return;
+
+  if (t.irq >= 0) pinMode(t.irq, INPUT_PULLUP);  // active-low data-ready
+
+  freeink::enableI2cBusLock();
+  {
+    const freeink::I2cBusLock busLock;
+    Wire.begin(t.sda, t.scl, 400000);
+    Wire.setTimeOut(10);
+  }
+
+  // Stock reset: HIGH, 1 ms, LOW 10 ms, HIGH, then 50 ms.
+  if (t.reset >= 0) {
+    pinMode(t.reset, OUTPUT);
+    digitalWrite(t.reset, HIGH);
+    delay(1);
+    digitalWrite(t.reset, LOW);
+    delay(10);
+    digitalWrite(t.reset, HIGH);
+    delay(50);
+  }
+
+  uint8_t buf[128];
+  // Drain the reset sentinel / anything queued (stock: up to 4 reads while INT is low).
+  for (int i = 0; i < 4 && t.irq >= 0 && digitalRead(t.irq) == LOW; ++i) {
+    delay(100);
+    piccoReadReport(t.i2cAddress, buf, sizeof(buf));
+  }
+
+  // HID descriptor read (register 0x0001): byte 2 of the reply is the mode.
+  uint8_t mode = 0;
+  for (int attempt = 0; attempt < 3 && mode == 0; ++attempt) {
+    uint8_t txStatus = 0;
+    {
+      const freeink::I2cBusLock busLock;
+      Wire.beginTransmission(t.i2cAddress);
+      Wire.write(0x01);
+      Wire.write(0x00);
+      txStatus = Wire.endTransmission();
+    }
+    if (txStatus != 0) {
+      delay(120);
+      continue;
+    }
+    if (piccoWaitInt(t.irq, 500) && piccoReadReport(t.i2cAddress, buf, sizeof(buf)) >= 3) mode = buf[2];
+  }
+
+  if (mode == PICCO_MODE_BOOTLOADER) {
+    // Launch the application: output register 0x0004, report 0x40, then the
+    // bootloader packet SOP(01) cmd(3B) len(0000) crc(LE) EOP(17).
+    uint8_t pkt[] = {0x04, 0x00, 0x0B, 0x00, 0x40, 0x00, 0x01, 0x3B, 0x00, 0x00, 0x00, 0x00, 0x17};
+    const uint16_t crc = piccoCrc(&pkt[6], 4);
+    pkt[10] = crc & 0xFF;
+    pkt[11] = crc >> 8;
+    {
+      const freeink::I2cBusLock busLock;
+      Wire.beginTransmission(t.i2cAddress);
+      Wire.write(pkt, sizeof(pkt));
+      Wire.endTransmission();
+    }
+    if (piccoWaitInt(t.irq, 500)) piccoReadReport(t.i2cAddress, buf, sizeof(buf));
+    mode = PICCO_MODE_APP;  // stock proceeds once the launch is acknowledged
+  }
+  touchDataEnabled = (mode == PICCO_MODE_APP);
+  if (touchDataEnabled) {
+    // Explicitly leave HID sleep mode even when the controller already runs its app.
+    // Reuse the report buffer: touch/command reports may precede the power reply.
+    static constexpr uint8_t wakeCommand[] = {0x05, 0x00, 0x00, 0x08};
+    uint8_t wakeStatus = 0;
+    {
+      const freeink::I2cBusLock busLock;
+      Wire.beginTransmission(t.i2cAddress);
+      Wire.write(wakeCommand, sizeof(wakeCommand));
+      wakeStatus = Wire.endTransmission();
+    }
+    bool wakeAcknowledged = false;
+    const unsigned long wakeStartedAt = millis();
+    while (wakeStatus == 0 && millis() - wakeStartedAt < 500) {
+      const unsigned long elapsed = millis() - wakeStartedAt;
+      if (elapsed >= 500 || !piccoWaitInt(t.irq, 500 - elapsed)) break;
+      const uint16_t len = piccoReadReport(t.i2cAddress, buf, sizeof(buf));
+      if (len >= 5 && buf[2] == 0xF0 && (buf[3] & 0x03) == 0 && (buf[4] & 0x0F) == 0x08) {
+        wakeAcknowledged = true;
+        break;
+      }
+      delay(1);  // A stuck-low IRQ must not spin while waiting for the reply.
+    }
+    if (wakeStatus != 0)
+      LOG_ERR("INPUT", "Picco touch power-on write failed: %u", wakeStatus);
+    else if (!wakeAcknowledged)
+      LOG_ERR("INPUT", "Picco touch power-on acknowledgment missing; continuing touch probe");
+    else
+      LOG_INF("INPUT", "Picco touch power-on acknowledged");
+
+    // PIP GET_SYSINFO (as documented by Linux cyttsp5): sensing data starts at
+    // byte 33; byte 50 is max_num_of_tch_per_refresh_cycle. Query the panel's
+    // configuration rather than assuming the controller family's finger limit.
+    static constexpr uint8_t sysinfo[] = {0x04, 0x00, 0x05, 0x00, 0x2F, 0x00, 0x02};
+    bool capabilityConfirmed = false;
+    uint8_t sysinfoStatus = 1;
+    {
+      const freeink::I2cBusLock busLock;
+      Wire.beginTransmission(t.i2cAddress);
+      Wire.write(sysinfo, sizeof(sysinfo));
+      sysinfoStatus = Wire.endTransmission();
+    }
+    if (sysinfoStatus == 0) {
+      const unsigned long startedAt = millis();
+      for (uint8_t attempt = 0; attempt < 8; ++attempt) {
+        const unsigned long elapsed = millis() - startedAt;
+        if (elapsed >= 500 || !piccoWaitInt(t.irq, 500 - elapsed)) break;
+        const uint16_t len = piccoReadReport(t.i2cAddress, buf, sizeof(buf));
+        if (len >= 51 && buf[2] == 0x1F && (buf[4] & 0x7F) == 0x02 && buf[50] > 0 && buf[50] <= 31) {
+          piccoMaxContacts = buf[50];
+          capabilityConfirmed = true;
+          break;
+        }
+      }
+    }
+    if (!capabilityConfirmed)
+      LOG_ERR("INPUT", "Picco multi-touch capability query failed; keeping single touch");
+    else
+      LOG_INF("INPUT", "Picco touch reports up to %u contacts", piccoMaxContacts);
+  }
+#ifdef TOUCH_PROBE_DEBUG
+  touchDebugPrintf("[touch] Picco TMA525C mode=0x%02X enabled=%d\r\n", mode, touchDataEnabled);
+#endif
+}
+
+void InputManager::pollTma525c(const unsigned long now) {
+  if (!touchDataEnabled) return;
+  const auto& t = BoardConfig::ACTIVE.touch;
+
+  // INT low = report pending. Release comes from the lift-off record; the
+  // controller can go quiet while a finger rests still, so the hold-over is only
+  // a long safety net for a missed lift-off (it must outlast a long press).
+  if (t.irq >= 0 && digitalRead(t.irq) != LOW) {
+    if (touchPressed && now - touchPoint.timestamp >= PICCO_TOUCH_STALE_MS) {
+      cancelMultiTouchGesture();
+      touchSnapshot = {};
+      touchSnapshot.idsStable = true;
+      touchReleasedEvent = true;
+      lastTouchHeldDurationMs = now - touchDownPoint.timestamp;
+      touchUpPoint = touchPoint;
+      touchPressed = false;
+      touchPoint.valid = false;
+    }
+    return;
+  }
+
+  uint8_t buf[128];
+  const uint16_t len = piccoReadReport(t.i2cAddress, buf, sizeof(buf));
+  if (len < 7 || buf[2] != PICCO_REPORT_TOUCH) return;
+  const uint8_t count = buf[5] & 0x1F;
+  constexpr uint8_t headerBytes = 7;
+  constexpr uint8_t recordBytes = 10;
+  if (count > MAX_TOUCH_CONTACTS || len < headerBytes + count * recordBytes) {
+    // Never reinterpret a truncated/malformed multi-contact frame as one finger
+    // or a release: either could turn an incomplete gesture into a UI action.
+    blockMultiTouchGesture();
+    touchSnapshot = {};
+    touchSnapshot.idsStable = true;
+    touchSnapshot.reportedCount = count;
+    LOG_ERR("INPUT", "Invalid Picco touch report: contacts=%u bytes=%u", count, len);
+    return;
+  }
+
+  // Bounded alongside the existing 128-byte report buffer; no heap allocation.
+  TouchSnapshot next{};
+  next.idsStable = true;
+  for (uint8_t i = 0; i < count; ++i) {
+    const uint8_t* rec = &buf[headerBytes + i * recordBytes];
+    if (((rec[1] >> 5) & 0x03) == 3) continue;  // explicit lift-off record
+    const uint8_t id = rec[1] & 0x1F;
+    const uint16_t x = static_cast<uint16_t>(rec[2]) | (static_cast<uint16_t>(rec[3]) << 8);
+    const uint16_t y = static_cast<uint16_t>(rec[4]) | (static_cast<uint16_t>(rec[5]) << 8);
+    bool duplicate = false;
+    for (uint8_t j = 0; j < next.count; ++j) duplicate |= next.points[j].id == id;
+    if (x > PICCO_TOUCH_W || y > PICCO_TOUCH_H || duplicate) {
+      blockMultiTouchGesture();
+      touchSnapshot = {};
+      touchSnapshot.idsStable = true;
+      touchSnapshot.reportedCount = count;
+      LOG_ERR("INPUT", "Invalid Picco contact: id=%u x=%u y=%u", id, x, y);
+      return;
+    }
+    const uint16_t px = PICCO_TOUCH_W - x;  // stock orientation
+    const uint16_t py = PICCO_TOUCH_H - y;
+    const uint16_t sx = t.swapXY ? py : px;
+    const uint16_t sy = t.swapXY ? px : py;
+    auto& contact = next.points[next.count++];
+    contact.id = id;
+    contact.point.valid = true;
+    contact.point.x = mapTouchAxis(sx, t.rawMinX, t.rawMaxX, t.rawMaxX - t.rawMinX);
+    contact.point.y = mapTouchAxis(sy, t.rawMinY, t.rawMaxY, t.rawMaxY - t.rawMinY);
+    if (t.flipX) contact.point.x = static_cast<uint16_t>((t.rawMaxX - t.rawMinX) - contact.point.x);
+    if (t.flipY) contact.point.y = static_cast<uint16_t>((t.rawMaxY - t.rawMinY) - contact.point.y);
+    contact.point.timestamp = now;
+  }
+  next.reportedCount = next.count;
+  // A lift and another finger's down can share a report with only one live
+  // contact. Do not let that new ID inherit the old finger's tap/swipe origin.
+  if (touchPressed && touchSnapshot.count == 1 && next.count == 1 && touchSnapshot.points[0].id != next.points[0].id) {
+    blockMultiTouchGesture();
+  }
+  touchSnapshot = next;
+  if (piccoMaxContacts >= 2)
+    updateMultiTouchGesture(touchSnapshot, now);
+  else if (next.count > 1)
+    blockMultiTouchGesture();
+
+  if (next.count == 0) {
+    if (touchPressed) {
+      touchReleasedEvent = true;
+      lastTouchHeldDurationMs = now - touchDownPoint.timestamp;
+      touchUpPoint = touchPoint;
+    }
+    touchPressed = false;
+    touchPoint.valid = false;
+    return;
+  }
+
+  touchPoint = next.points[0].point;
+  if (!touchPressed) {
+    touchPressedEvent = true;
+    touchDownPoint = touchPoint;
+    touchMovedBeyondTapSlop = false;
+    touchMovedBeyondTapReleaseSlop = false;
+  }
+  touchUpPoint = touchPoint;
+  const int dx = static_cast<int>(touchUpPoint.x) - static_cast<int>(touchDownPoint.x);
+  const int dy = static_cast<int>(touchUpPoint.y) - static_cast<int>(touchDownPoint.y);
+  if (absInt(dx) > TOUCH_TAP_SLOP_PX || absInt(dy) > TOUCH_TAP_SLOP_PX) touchMovedBeyondTapSlop = true;
+  if (absInt(dx) > TOUCH_TAP_RELEASE_SLOP_PX || absInt(dy) > TOUCH_TAP_RELEASE_SLOP_PX)
+    touchMovedBeyondTapReleaseSlop = true;
+  if (next.count > 1) {
+    touchMovedBeyondTapSlop = true;
+    touchMovedBeyondTapReleaseSlop = true;
+  }
+  touchPressed = true;
+  touchReleaseAt = now + PICCO_TOUCH_STALE_MS;
+}
+#endif  // FREEINK_TOUCH_TMA525C
 
 void InputManager::pollGt911(const unsigned long now) {
   if (gt911Addr == 0) {

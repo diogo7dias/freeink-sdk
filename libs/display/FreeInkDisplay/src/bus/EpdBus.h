@@ -14,10 +14,11 @@ namespace freeink {
 
 // BUSY line conventions differ by controller family.
 enum class BusyPolarity : uint8_t {
-  ActiveHigh,  // SSD1677 (X4 / de-link): busy while HIGH
-  ActiveLow,   // ED2208 (M5 PaperColor): busy while LOW
-  X3TwoPhase,  // UC8253 (X3): wait for the LOW edge, then wait back to HIGH
-  UcIdleHigh,  // UC8179/UC8279 X4 Pro: delay one tick, then wait until BUSY_N is HIGH
+  ActiveHigh,      // SSD1677 (X4 / de-link): busy while HIGH
+  ActiveLow,       // ED2208 (M5 PaperColor): busy while LOW
+  X3TwoPhase,      // UC8253 (X3): wait for the LOW edge, then wait back to HIGH
+  UcIdleHigh,      // UC8179/UC8279 X4 Pro: delay one tick, then wait until BUSY_N is HIGH
+  ActiveLowReady,  // SSD2677: settle briefly, then wait for idle HIGH
 };
 
 struct EpdPins {
@@ -35,6 +36,53 @@ struct EpdPins {
 
 class EpdBus {
  public:
+  // RAII CS-low SPI transaction wrapper forwarding to beginTxn()/endTxn() so
+  // wire-time accounting stays automatic for all callers.
+  class Transaction {
+   public:
+    Transaction() = default;
+    explicit Transaction(EpdBus& bus) : _bus(&bus), _active(true) { _bus->beginTxn(); }
+    ~Transaction() { end(); }
+
+    Transaction(const Transaction&) = delete;
+    Transaction& operator=(const Transaction&) = delete;
+    Transaction(Transaction&& other) noexcept : _bus(other._bus), _active(other._active) {
+      other._bus = nullptr;
+      other._active = false;
+    }
+    Transaction& operator=(Transaction&& other) noexcept {
+      if (this != &other) {
+        end();
+        _bus = other._bus;
+        _active = other._active;
+        other._bus = nullptr;
+        other._active = false;
+      }
+      return *this;
+    }
+
+    void end() {
+      if (_active && _bus != nullptr) {
+        _bus->endTxn();
+        _active = false;
+      }
+      _bus = nullptr;
+    }
+    void cmd(uint8_t c) {
+      if (_active && _bus != nullptr) _bus->rawCmd(c);
+    }
+    void data(uint8_t d) {
+      if (_active && _bus != nullptr) _bus->rawData(d);
+    }
+    void writeBytes(const uint8_t* d, uint16_t len) {
+      if (_active && _bus != nullptr) _bus->rawWriteBytes(d, len);
+    }
+
+   private:
+    EpdBus* _bus = nullptr;
+    bool _active = false;
+  };
+
   // coCs: a co-resident chip-select (e.g. the SD card sharing the SPI bus on
   // M5 PaperColor) that must be held de-asserted during panel transactions.
   void begin(const EpdPins& pins, uint32_t spiHz, BusyPolarity busy, int8_t spiMiso = -1, int8_t coCs = -1);
