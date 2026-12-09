@@ -1693,7 +1693,7 @@ constexpr BoardProfile PICCO = {
     1.2f,
     {4},  // power.latch0 = GPIO4 driven HIGH at boot and held through deep sleep
     0,
-    {},
+    {5, 5, 5, 5},  // viewableInsets {t, r, b, l} calibrated on BOOX Picco
     false,
     {I2cFrontlightController::PiccoDualLed, 7, 8, 400000, 0x38, PIN_UNASSIGNED}};
 

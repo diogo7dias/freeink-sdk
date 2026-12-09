@@ -1,0 +1,2 @@
+# Upstream Free-Ink SDK single-file board table (merged from freeink/main)
+libs/hardware/BoardConfig/include/BoardConfig.h
