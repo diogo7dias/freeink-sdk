@@ -43,6 +43,8 @@ class Ssd2677Driver : public PanelDriver {
   PanelGeometry geometry() const override;
 
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
+  // Picco only: the Sticky's OTP full refresh already drives every pixel.
+  void requestDriveAllNextFast() override { _driveAllNext = BoardConfig::ACTIVE.board != BoardConfig::Board::Sticky; }
   void setBackgroundHint(bool darkBackground) override { _darkBackground = darkBackground; }
   // BOOX 2959 runs the reader AA overlay after inverted pages too.
   bool grayscaleWhileInverted() const override { return BoardConfig::ACTIVE.board != BoardConfig::Board::Sticky; }
@@ -99,6 +101,7 @@ class Ssd2677Driver : public PanelDriver {
   bool _afterReader = false;  // last frame presented a book page
   bool _darkBackground = false;  // facade renders inverted frames
   bool _glassUnknown = false;    // begin() ran and nothing has been painted since
+  bool _driveAllNext = false;    // one-shot: the next fast frame drives every pixel
   bool _needsPowerOn = true;
   bool _needsInitialFull = true;
   uint8_t _latchedWaveform = 0;  // Sticky: OTP waveform code currently latched (0 = none)

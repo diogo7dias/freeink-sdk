@@ -198,6 +198,12 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   (void)prev;  // unused: single-buffer host passes null; we track our own old plane
   _textAa.invalidate();
   _imageRetained = false;
+  // Wake in one flash: the host asked for the first page over unknown glass (a
+  // sleep screen). Every pixel gets a transition drive from the fast waveform
+  // below, in place of the clean to white plus a full paint.
+  const bool driveAll = _driveAllNext && mode == RefreshMode::Fast && _old != nullptr;
+  _driveAllNext = false;
+  if (driveAll) _needsInitialFull = _glassUnknown = false;
   // First paint after init clears the panel with the full waveform (stock forces
   // mode 0 on the first frame).
   if (_needsInitialFull) mode = RefreshMode::Full;
@@ -247,6 +253,8 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
     memset(_old, 0xFF, size);
   }
   _glassUnknown = false;
+  if (driveAll)
+    for (uint32_t i = 0; i < size; ++i) _old[i] = static_cast<uint8_t>(~fb[i]);
   bool redraw = reading;
   if (mode == RefreshMode::Fast && !redraw && _old) {
     uint32_t changed = 0;

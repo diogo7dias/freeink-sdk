@@ -566,6 +566,38 @@ static void expectOnePassTextAa(Ssd1677Driver& d, bool expected) {
   assert(lastRegister(bus, 0x22) == 0xCC);  // fast refresh also powers the panel back on
 }
 
+// Fast unlock: the first page after a wake is one fast waveform with every pixel
+// driven (old = ~new). Once only, and only for a fast frame.
+static void expectDriveAllWake2677(Ssd2677Driver& s) {
+  const Bytes page(48000, 0xCC);
+  for (const auto mode : {RefreshMode::Fast, RefreshMode::Half}) {
+    EpdBus bus;
+    s.begin(bus);
+    bus.clear();
+    s.requestDriveAllNextFast();
+    s.display(bus, page.data(), nullptr, mode, false);
+    unsigned refreshes = 0;
+    const Bytes *data = nullptr, *lut = nullptr;
+    for (const auto& w : bus.writes) {
+      refreshes += w.command == 0x12;
+      if (w.command == 0x10) data = &w.bytes;
+      if (w.command == 0x20) lut = &w.bytes;
+    }
+    const bool fast = mode == RefreshMode::Fast;
+    assert(refreshes == (fast ? 1u : 2u) && data && lut);
+    assert(*data == Bytes(96000, fast ? 0x5A : 0xFA));  // half: cleaned white to page
+    const auto* want = fast ? lut_picco_se0400_fast : lut_picco_se0400_full;
+    assert(*lut == Bytes(want, want + 535));
+    assert(!s._driveAllNext && !s._needsInitialFull && !s._glassUnknown);
+    assert(Bytes(s._old, s._old + 48000) == page);
+  }
+  // The next fast frame is an ordinary differential one.
+  EpdBus bus;
+  s.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  for (const auto& w : bus.writes)
+    if (w.command == 0x10) assert(w.bytes == Bytes(96000, 0xF0));
+}
+
 static void expectPackedPairs(Ssd2677Driver& driver) {
   const size_t size = driver.geometry().bufferSize;
   Bytes high(size), low(size);
@@ -869,6 +901,7 @@ int main(int argc, char** argv) {
       if (w.command == 0x20) assert(w.bytes == Bytes(lut_picco_se0400_full, lut_picco_se0400_full + 535));
     expectNightGray2677(s);
     expectDarkGray2677(s);
+    expectDriveAllWake2677(s);
     std::printf("Picco se0400: probe, init, packing and refresh passed\n");
     return 0;
   }
