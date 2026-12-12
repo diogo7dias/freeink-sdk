@@ -1,2 +1,5 @@
 # Upstream Free-Ink SDK single-file board table (merged from freeink/main)
 libs/hardware/BoardConfig/include/BoardConfig.h
+# Upstream Free-Ink SDK single-file touch/button driver
+libs/hardware/InputManager/include/InputManager.h
+libs/hardware/InputManager/src/InputManager.cpp

@@ -339,6 +339,9 @@ class InputManager {
   void pollFt6336u(unsigned long now);
   void beginTma525c();               // Onyx Picco Parade TMA525C (I2C 0x24) init/reset
   void pollTma525c(unsigned long now);
+  enum class Tma525cReport : uint8_t { None, Contacts, Lifted };
+  Tma525cReport readTma525cReport(unsigned long now);
+  void releaseTma525c(unsigned long now);
 
   enum class MultiTouchGestureState : uint8_t { Idle, Tracking, Blocked };
   struct TrackedTouchContact {
