@@ -490,6 +490,7 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
       sendPacked(bus, _old, _lsb);
       refreshWith(bus, lut_picco_se0400_image, turnOff);
       _imageRetained = true;
+      _driveAllNext = _glassUnknown = false;  // the image drove every pixel: no sleep face left to clear
     }
     _needsInitialFull = true;
     return;

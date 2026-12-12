@@ -657,6 +657,36 @@ static void expectPowerHold2677(Ssd2677Driver& s) {
   s.setReaderRefresh(false);
 }
 
+// An image as the first paint after a wake: one activation, and the page after it is
+// one clean refresh, with no clean to white and no drive-all left over.
+static void expectImageFirstPaint2677(Ssd2677Driver& s) {
+  const Bytes page(48000, 0xCC), dark(48000, 0xFF), light(48000, 0x00);
+  EpdBus bus;
+  s.begin(bus);
+  s.requestDriveAllNextFast();
+  bus.clear();
+  s.beginGrayscale(bus, page.data(), GrayscaleMode::Absolute, RefreshMode::Half, false);
+  s.copyGrayscaleLsb(bus, dark.data());
+  s.copyGrayscaleMsb(bus, light.data());
+  assert(bus.writes.empty());
+  s.displayGray(bus, page.data(), false, nullptr, true);
+  const auto refreshes = [&] {
+    unsigned n = 0;
+    for (const auto& w : bus.writes) n += w.command == 0x12;
+    return n;
+  };
+  assert(refreshes() == 1);
+  for (const auto& w : bus.writes)
+    if (w.command == 0x10) assert(w.bytes == Bytes(96000, 0x55));  // LSB only = code 01, dark gray
+  bus.clear();
+  s.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  assert(refreshes() == 1);
+  const Bytes* lut = nullptr;
+  for (const auto& w : bus.writes)
+    if (w.command == 0x20) lut = &w.bytes;
+  assert(lut && *lut == Bytes(lut_picco_se0400_full, lut_picco_se0400_full + 535));
+}
+
 static void expectPackedPairs(Ssd2677Driver& driver) {
   const size_t size = driver.geometry().bufferSize;
   Bytes high(size), low(size);
@@ -963,6 +993,7 @@ int main(int argc, char** argv) {
     expectDriveAllWake2677(s);
     expectAsync2677(s);
     expectPowerHold2677(s);
+    expectImageFirstPaint2677(s);
     std::printf("Picco se0400: probe, init, packing and refresh passed\n");
     return 0;
   }
