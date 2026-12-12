@@ -13,7 +13,9 @@ inline unsigned long fakeNow=1000;
 inline int gpioLevels[49]={};
 inline void (*touchIsr)()=nullptr;
 inline bool powerInterruptEnabled = true;
-inline void pinMode(int p,int) { if (p == 2) assert(!powerInterruptEnabled); }
+inline bool powerWakeEnabled = true;
+inline bool powerLevelTrigger = true;
+inline void pinMode(int p,int) { if (p == 2) assert(!powerInterruptEnabled && !powerWakeEnabled && !powerLevelTrigger); }
 inline void digitalWrite(int p,int v) { gpioLevels[p]=v; }
 inline int digitalRead(int p) { return gpioLevels[p]; }
 inline void delay(unsigned long n) { fakeNow+=n; }
@@ -24,6 +26,6 @@ inline int analogReadMilliVolts(int) { return 3300; }
 inline int analogRead(int) { return 4095; }
 inline int digitalPinToInterrupt(int p) { return p; }
 inline void attachInterrupt(int,void (*f)(),int) { touchIsr=f; }
-inline void detachInterrupt(int p) { if (p == 2) powerInterruptEnabled=false; else touchIsr=nullptr; }
+inline void detachInterrupt(int) { assert(touchIsr && "No ISR registered"); touchIsr=nullptr; }
 struct SerialStub { explicit operator bool() const { return false; } };
 inline SerialStub Serial;
