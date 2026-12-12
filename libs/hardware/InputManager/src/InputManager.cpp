@@ -103,11 +103,21 @@ InputManager::InputManager()
       twoButtonPressStart(0),
       twoButtonLongPressActive(false) {}
 
+#if FREEINK_DEVICE_PICCO
+// Picco polls these pins. Clear stale wake levels without removing an unregistered ISR.
+static void disarmPolledPin(int8_t pin) {
+  const auto gpio = static_cast<gpio_num_t>(pin);
+  gpio_intr_disable(gpio);
+  gpio_wakeup_disable(gpio);
+  gpio_set_intr_type(gpio, GPIO_INTR_DISABLE);
+}
+#endif
+
 void InputManager::begin() {
 #if FREEINK_DEVICE_PICCO
   // pinMode preserves wake interrupt types; a held polled button must not trigger a level ISR.
   if (BoardConfig::isPicco() && BoardConfig::ACTIVE.input.power >= 0) {
-    detachInterrupt(BoardConfig::ACTIVE.input.power);
+    disarmPolledPin(BoardConfig::ACTIVE.input.power);
   }
 #endif
   if (hasToggleSwitch()) {
@@ -223,7 +233,7 @@ bool InputManager::prepareForDeepSleep() {
     }
     uint8_t buf[16];
     if (ok && piccoWaitInt(t.irq, 500)) piccoReadReport(t.i2cAddress, buf, sizeof(buf));
-    if (t.irq >= 0) detachInterrupt(t.irq);
+    if (t.irq >= 0) disarmPolledPin(t.irq);
     for (const int8_t pin : {t.reset, t.irq, int8_t(12)}) {
       if (pin < 0) continue;
       const auto g = static_cast<gpio_num_t>(pin);
