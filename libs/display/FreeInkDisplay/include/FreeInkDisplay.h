@@ -99,6 +99,9 @@ class FreeInkDisplay {
   // Panel part number when the board's probe identified one; nullptr otherwise.
   // Read-only like getControllerName().
   const char* getPanelName() const;
+  // How light the panel's four image gray levels look (black, dark, light,
+  // white; 0 = black, 255 = white). Even spacing when no driver is selected.
+  void imageGrayLevels(uint8_t levels[4]) const;
 
   // Runtime dimensions
   uint16_t getDisplayWidth() const { return displayWidth; }

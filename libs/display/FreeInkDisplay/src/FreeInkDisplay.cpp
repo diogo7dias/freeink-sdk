@@ -1289,6 +1289,17 @@ void FreeInkDisplay::deepSleep() {
   if (_driver) _driver->deepSleep(_bus);
 }
 
+void FreeInkDisplay::imageGrayLevels(uint8_t levels[4]) const {
+  if (_driver) {
+    _driver->imageGrayLevels(levels);
+    return;
+  }
+  levels[0] = 0;
+  levels[1] = 85;
+  levels[2] = 170;
+  levels[3] = 255;
+}
+
 void FreeInkDisplay::powerOffPanel() {
   syncPendingAsync();
   if (_driver) _driver->powerOff(_bus);

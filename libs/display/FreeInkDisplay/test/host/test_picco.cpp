@@ -624,6 +624,9 @@ int main(int argc, char** argv) {
     EpdBus bus;
     s.begin(bus);
     expectPackedPairs(s);
+    uint8_t levels[4];
+    s.imageGrayLevels(levels);
+    assert(levels[0] == 0 && levels[1] == 92 && levels[2] == 199 && levels[3] == 255);
     assert(lastRegister(bus, 0x00) == 0x27 && lastRegister(bus, 0xE9) == 0x01);
     if (argc > 2 && !strcmp(argv[2], "textaa")) {
       expectOnePassTextAa2677(s);
