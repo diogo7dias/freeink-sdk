@@ -54,6 +54,12 @@ class Ssd2677Driver : public PanelDriver {
   void powerOffBetweenFrames(EpdBus& bus) override;
   void powerOff(EpdBus& bus) override { powerOffBetweenFrames(bus); }
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  // Picco: displayStart() returns while the last waveform of the frame runs;
+  // displayFinish() waits it out and drops the rails when the frame asked for it.
+  // The Sticky completes inline.
+  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void displayFinish(EpdBus& bus, const uint8_t* fb) override;
+  bool supportsAsyncDisplay() const override { return BoardConfig::ACTIVE.board != BoardConfig::Board::Sticky; }
 
   // Overlay AA with the Picco's uploaded gray LUT on both boards. Sticky also
   // uses its OTP image waveform. Picco uploads its own slot-4 waveform.
@@ -93,6 +99,7 @@ class Ssd2677Driver : public PanelDriver {
   void sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive = false);
   bool ensureLsb();
   void powerOn(EpdBus& bus);
+  void startRefresh(EpdBus& bus);
   void powerAndRefresh(EpdBus& bus, bool turnOff);
   void refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff);
 
@@ -104,6 +111,8 @@ class Ssd2677Driver : public PanelDriver {
   bool _driveAllNext = false;    // one-shot: the next fast frame drives every pixel
   bool _needsPowerOn = true;
   bool _needsInitialFull = true;
+  bool _finishPowerOff = false;  // displayFinish() drops the rails
+  bool _finishSawBusy = false;   // BUSY asserted in displayStart(): idle now means done
   uint8_t _latchedWaveform = 0;  // Sticky: OTP waveform code currently latched (0 = none)
   bool _grayPending = false;
   bool _grayMaskReady = false;

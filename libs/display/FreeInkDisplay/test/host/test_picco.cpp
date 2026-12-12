@@ -598,6 +598,32 @@ static void expectDriveAllWake2677(Ssd2677Driver& s) {
     if (w.command == 0x10) assert(w.bytes == Bytes(96000, 0xF0));
 }
 
+// Deferred refresh: start returns with the waveform running and the rails on, finish
+// waits and powers off, and the two together write what display() writes.
+static void expectAsync2677(Ssd2677Driver& s) {
+  const Bytes a(48000, 0xCC), b(48000, 0x3C);
+  s.setReaderRefresh(true);
+  EpdBus whole, split;
+  s.display(whole, a.data(), nullptr, RefreshMode::Full, false);
+  whole.clear();
+  s.display(whole, b.data(), nullptr, RefreshMode::Fast, false);
+  s.display(split, a.data(), nullptr, RefreshMode::Full, false);
+  split.clear();
+  assert(s.supportsAsyncDisplay());
+  split.busy = true;
+  assert(s.displayStart(split, b.data(), nullptr, RefreshMode::Fast, false));
+  assert(!s._needsPowerOn && split.writes.back().command == 0x12);
+  assert(Bytes(s._old, s._old + 48000) == b);  // the next frame diffs against this one
+  const unsigned waits = split.waits;
+  split.busy = false;
+  s.displayFinish(split, nullptr);
+  assert(s._needsPowerOn && split.waits == waits + 1);  // only the power-off: the panel was idle already
+  assert(split.writes.size() == whole.writes.size());
+  for (size_t i = 0; i < whole.writes.size(); ++i)
+    assert(split.writes[i].command == whole.writes[i].command && split.writes[i].bytes == whole.writes[i].bytes);
+  s.setReaderRefresh(false);
+}
+
 static void expectPackedPairs(Ssd2677Driver& driver) {
   const size_t size = driver.geometry().bufferSize;
   Bytes high(size), low(size);
@@ -902,6 +928,7 @@ int main(int argc, char** argv) {
     expectNightGray2677(s);
     expectDarkGray2677(s);
     expectDriveAllWake2677(s);
+    expectAsync2677(s);
     std::printf("Picco se0400: probe, init, packing and refresh passed\n");
     return 0;
   }

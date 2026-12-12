@@ -195,6 +195,11 @@ void Ssd2677Driver::begin(EpdBus& bus) {
 }
 
 void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  if (displayStart(bus, fb, prev, mode, turnOff)) displayFinish(bus, fb);
+}
+
+bool Ssd2677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode,
+                                 bool turnOff) {
   (void)prev;  // unused: single-buffer host passes null; we track our own old plane
   _textAa.invalidate();
   _imageRetained = false;
@@ -226,7 +231,7 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
     powerAndRefresh(bus, !fast || turnOff);
     if (_old) memcpy(_old, fb, geometry().bufferSize);
     _needsInitialFull = false;
-    return;
+    return false;
   }
   // Old plane = our retained last-displayed frame (seeded white in begin). A
   // differential refresh needs old to match the glass; without this the panel
@@ -274,9 +279,26 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   sendPacked(bus, _old, fb);
   const auto* fastLut = redraw ? lut_picco_se0400_fast : lut_picco_se0400_mode3;
   const bool keepPower = mode == RefreshMode::Fast && !redraw;
-  refreshWith(bus, mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, !keepPower);
-  if (_old) memcpy(_old, fb, size);  // new becomes old for the next frame
+  bus.cmd(CMD_LUT);
+  bus.data(mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, LUT_LEN);
+  startRefresh(bus);
+  _finishPowerOff = !keepPower;
+  // BUSY can trail the command. See it assert here (normally at once), so a finish
+  // that comes late does not sit out the wait for an edge that has passed.
+  const unsigned long start = millis();
+  while (!bus.isBusy() && millis() - start < 20) delay(1);
+  _finishSawBusy = bus.isBusy();
+  // New becomes old for the next frame. The controller has its own copy, so this
+  // is safe during the waveform and displayFinish() needs no framebuffer.
+  if (_old) memcpy(_old, fb, size);
   _needsInitialFull = false;
+  return true;
+}
+
+void Ssd2677Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+  (void)fb;
+  if (!_finishSawBusy || bus.isBusy()) bus.waitRefreshComplete("refresh");
+  if (_finishPowerOff) powerOffBetweenFrames(bus);
 }
 
 void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive) {
@@ -321,10 +343,14 @@ void Ssd2677Driver::powerOn(EpdBus& bus) {
   }
 }
 
-void Ssd2677Driver::powerAndRefresh(EpdBus& bus, bool turnOff) {
+void Ssd2677Driver::startRefresh(EpdBus& bus) {
   powerOn(bus);
   bus.cmd(CMD_REFRESH);
   bus.data(0x00);
+}
+
+void Ssd2677Driver::powerAndRefresh(EpdBus& bus, bool turnOff) {
+  startRefresh(bus);
   bus.waitRefreshComplete("refresh");
   if (turnOff) powerOffBetweenFrames(bus);
 }
