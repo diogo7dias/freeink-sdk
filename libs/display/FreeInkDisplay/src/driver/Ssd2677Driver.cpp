@@ -278,7 +278,7 @@ bool Ssd2677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* 
   // Real old plane for every mode: old == new gives each pixel the no-change drive.
   sendPacked(bus, _old, fb);
   const auto* fastLut = redraw ? lut_picco_se0400_fast : lut_picco_se0400_mode3;
-  const bool keepPower = mode == RefreshMode::Fast && !redraw;
+  const bool keepPower = mode == RefreshMode::Fast && (!redraw || (_readerPowerHold && _readerRefresh && !turnOff));
   bus.cmd(CMD_LUT);
   bus.data(mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, LUT_LEN);
   startRefresh(bus);

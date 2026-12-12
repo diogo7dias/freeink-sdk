@@ -1289,6 +1289,10 @@ void FreeInkDisplay::deepSleep() {
   if (_driver) _driver->deepSleep(_bus);
 }
 
+void FreeInkDisplay::setReaderPowerHold(bool hold) {
+  if (_driver) _driver->setReaderPowerHold(hold);
+}
+
 void FreeInkDisplay::imageGrayLevels(uint8_t levels[4]) const {
   if (_driver) {
     _driver->imageGrayLevels(levels);

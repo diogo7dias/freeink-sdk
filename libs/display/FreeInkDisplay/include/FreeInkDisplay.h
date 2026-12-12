@@ -313,6 +313,9 @@ class FreeInkDisplay {
   void requestResync(uint8_t settlePasses = 0);
   // True while book pages are presented (see PanelDriver::setReaderRefresh).
   void setReaderRefresh(bool reading);
+  // Picco SSD2677: keep the panel powered between fast reader pages. The caller
+  // must powerOffPanel() when the reader goes idle.
+  void setReaderPowerHold(bool hold);
   // True asks overlay passes for every gray level (see PanelDriver::setOverlayFullTone).
   void setOverlayFullTone(bool fullTone);
   // One-shot work to run while the next display call's page-turn waveform

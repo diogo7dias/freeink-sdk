@@ -624,6 +624,39 @@ static void expectAsync2677(Ssd2677Driver& s) {
   s.setReaderRefresh(false);
 }
 
+// Power hold: fast reader pages leave the rails on and the next one sends no power
+// command. Clean pages, the host's turnOff and sleep still power down.
+static void expectPowerHold2677(Ssd2677Driver& s) {
+  const Bytes a(48000, 0xCC), b(48000, 0x3C);
+  const auto count = [](const EpdBus& bus, uint8_t command) {
+    unsigned n = 0;
+    for (const auto& w : bus.writes) n += w.command == command;
+    return n;
+  };
+  EpdBus bus;
+  s.setReaderPowerHold(true);
+  s.setReaderRefresh(true);
+  s.display(bus, a.data(), nullptr, RefreshMode::Full, false);
+  assert(s._needsPowerOn);
+  s.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  assert(!s._needsPowerOn);
+  bus.clear();
+  s.display(bus, a.data(), nullptr, RefreshMode::Fast, false);
+  assert(count(bus, 0x04) == 0 && count(bus, 0x02) == 0);
+  s.display(bus, b.data(), nullptr, RefreshMode::Fast, true);
+  assert(s._needsPowerOn);
+  s.display(bus, a.data(), nullptr, RefreshMode::Fast, false);
+  bus.clear();
+  s.deepSleep(bus);
+  assert(bus.writes.size() == 2 && bus.writes[0].command == 0x02 && bus.writes[1].command == 0x07);
+  s.setReaderPowerHold(false);
+  s.begin(bus);
+  s.display(bus, a.data(), nullptr, RefreshMode::Full, false);
+  s.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  assert(s._needsPowerOn);  // off: every reader page powers down, as stock does
+  s.setReaderRefresh(false);
+}
+
 static void expectPackedPairs(Ssd2677Driver& driver) {
   const size_t size = driver.geometry().bufferSize;
   Bytes high(size), low(size);
@@ -929,6 +962,7 @@ int main(int argc, char** argv) {
     expectDarkGray2677(s);
     expectDriveAllWake2677(s);
     expectAsync2677(s);
+    expectPowerHold2677(s);
     std::printf("Picco se0400: probe, init, packing and refresh passed\n");
     return 0;
   }

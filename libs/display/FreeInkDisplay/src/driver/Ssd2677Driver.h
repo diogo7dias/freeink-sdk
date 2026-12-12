@@ -43,6 +43,7 @@ class Ssd2677Driver : public PanelDriver {
   PanelGeometry geometry() const override;
 
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
+  void setReaderPowerHold(bool hold) override { _readerPowerHold = hold; }
   // Picco only: the Sticky's OTP full refresh already drives every pixel.
   void requestDriveAllNextFast() override { _driveAllNext = BoardConfig::ACTIVE.board != BoardConfig::Board::Sticky; }
   void setBackgroundHint(bool darkBackground) override { _darkBackground = darkBackground; }
@@ -105,6 +106,7 @@ class Ssd2677Driver : public PanelDriver {
 
   X4ProTextAa _textAa;
   bool _readerRefresh = false;
+  bool _readerPowerHold = false;
   bool _afterReader = false;  // last frame presented a book page
   bool _darkBackground = false;  // facade renders inverted frames
   bool _glassUnknown = false;    // begin() ran and nothing has been painted since

@@ -252,6 +252,9 @@ class PanelDriver {
   // --- optional, controller-specific hooks (no-op by default) ---
   virtual void requestResync(uint8_t settlePasses) { (void)settlePasses; }
   virtual void setReaderRefresh(bool reading) { (void)reading; }
+  // Leave the rails on after a fast reader page, so the next turn skips the
+  // power-up. The host must call powerOff() once the reader sits idle.
+  virtual void setReaderPowerHold(bool hold) { (void)hold; }
   virtual void setOverlayFullTone(bool fullTone) { (void)fullTone; }
   virtual void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) {
     (void)hook;
