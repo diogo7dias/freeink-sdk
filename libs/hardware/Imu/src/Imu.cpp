@@ -45,8 +45,13 @@ constexpr uint8_t QMI8658_CTRL1_SENSOR_DISABLE = 1U << 0;
 constexpr uint8_t QMI8658_CTRL1_BASE = QMI8658_CTRL1_AUTO_INC | QMI8658_CTRL1_BIG_ENDIAN;
 constexpr uint8_t QMI8658_CTRL2_FS_2G = 0U << 4;
 constexpr uint8_t QMI8658_CTRL2_ODR_28HZ = 0x08;
+// Accel-only low-power ODR: 42 uA against 750 uA for accel + gyro (datasheet
+// section 3.8). First sample after 3 ms + 3/ODR = 146 ms. The low-power ODRs are
+// invalid while the gyro runs.
+constexpr uint8_t QMI8658_CTRL2_ODR_21HZ_LP = 0x0D;
 constexpr uint8_t QMI8658_CTRL3_FS_512DPS = 0b101U << 4;
 constexpr uint8_t QMI8658_CTRL3_ODR_28HZ = 0x08;
+constexpr uint8_t QMI8658_CTRL7_ACC_ENABLE = 0x01;
 constexpr uint8_t QMI8658_CTRL7_ACC_GYRO_ENABLE = 0x03;
 constexpr uint8_t QMI8658_CTRL7_DISABLE_ALL = 0x00;
 // LSM6DS3: ODR bits [7:4] = 0000b powers the sensor down; full-scale bits are
@@ -116,8 +121,9 @@ bool powerDownQmi8658(uint8_t addr) {
 
 }  // namespace
 
-bool Imu::begin() {
+bool Imu::begin(const bool gyro) {
   begun_ = false;
+  gyro_ = gyro;
   addr_ = 0;
 
   const auto& s = BoardConfig::ACTIVE.sensors;
@@ -131,7 +137,7 @@ bool Imu::begin() {
       if (!readRegs(configuredAddr, REG_WHO_AM_I, &who, 1) || who != WHO_AM_I_VALUE) return false;
       if (!writeReg(configuredAddr, REG_CTRL3_C, CTRL3_C_BDU_IF_INC)) return false;
       if (!writeReg(configuredAddr, REG_CTRL1_XL, CTRL1_XL_104HZ_2G)) return false;
-      if (!writeReg(configuredAddr, REG_CTRL2_G, CTRL2_G_104HZ_245DPS)) return false;
+      if (!writeReg(configuredAddr, REG_CTRL2_G, gyro ? CTRL2_G_104HZ_245DPS : CTRL_ODR_POWER_DOWN)) return false;
       addr_ = configuredAddr;
       break;
     case BoardConfig::ImuType::Qmi8658: {
@@ -147,11 +153,13 @@ bool Imu::begin() {
         return false;
       }
 
-      const bool configured = writeReg(addr_, QMI8658_REG_CTRL7, QMI8658_CTRL7_DISABLE_ALL) &&
-                              writeReg(addr_, QMI8658_REG_CTRL1, QMI8658_CTRL1_BASE) &&
-                              writeReg(addr_, QMI8658_REG_CTRL2, QMI8658_CTRL2_FS_2G | QMI8658_CTRL2_ODR_28HZ) &&
-                              writeReg(addr_, QMI8658_REG_CTRL3, QMI8658_CTRL3_FS_512DPS | QMI8658_CTRL3_ODR_28HZ) &&
-                              writeReg(addr_, QMI8658_REG_CTRL7, QMI8658_CTRL7_ACC_GYRO_ENABLE);
+      const bool configured =
+          writeReg(addr_, QMI8658_REG_CTRL7, QMI8658_CTRL7_DISABLE_ALL) &&
+          writeReg(addr_, QMI8658_REG_CTRL1, QMI8658_CTRL1_BASE) &&
+          writeReg(addr_, QMI8658_REG_CTRL2,
+                   QMI8658_CTRL2_FS_2G | (gyro ? QMI8658_CTRL2_ODR_28HZ : QMI8658_CTRL2_ODR_21HZ_LP)) &&
+          writeReg(addr_, QMI8658_REG_CTRL3, QMI8658_CTRL3_FS_512DPS | QMI8658_CTRL3_ODR_28HZ) &&
+          writeReg(addr_, QMI8658_REG_CTRL7, gyro ? QMI8658_CTRL7_ACC_GYRO_ENABLE : QMI8658_CTRL7_ACC_ENABLE);
       if (!configured) {
         // A failed setup must not strand a previously running sensor in its
         // multi-milliamp active mode. The digital interface remains available
@@ -175,10 +183,10 @@ bool Imu::read(Sample& out) {
   uint8_t g[6] = {};
   uint8_t a[6] = {};
   if (s.imuType == BoardConfig::ImuType::Lsm6ds3) {
-    if (!readRegs(addr, REG_OUTX_L_G, g, sizeof(g))) return false;
+    if (gyro_ && !readRegs(addr, REG_OUTX_L_G, g, sizeof(g))) return false;
     if (!readRegs(addr, REG_OUTX_L_XL, a, sizeof(a))) return false;
   } else if (s.imuType == BoardConfig::ImuType::Qmi8658) {
-    if (!readRegs(addr, QMI8658_REG_GX_L, g, sizeof(g))) return false;
+    if (gyro_ && !readRegs(addr, QMI8658_REG_GX_L, g, sizeof(g))) return false;
     if (!readRegs(addr, QMI8658_REG_AX_L, a, sizeof(a))) return false;
   } else {
     return false;
@@ -223,11 +231,12 @@ bool Imu::wake() {
   if (!begun_ || addr == 0) return false;
   switch (BoardConfig::ACTIVE.sensors.imuType) {
     case BoardConfig::ImuType::Lsm6ds3:
-      return writeReg(addr, REG_CTRL1_XL, CTRL1_XL_104HZ_2G) && writeReg(addr, REG_CTRL2_G, CTRL2_G_104HZ_245DPS);
+      return writeReg(addr, REG_CTRL1_XL, CTRL1_XL_104HZ_2G) &&
+             (!gyro_ || writeReg(addr, REG_CTRL2_G, CTRL2_G_104HZ_245DPS));
     case BoardConfig::ImuType::Qmi8658:
       // Re-enable the internal oscillator before restarting the sensors.
       return writeReg(addr, QMI8658_REG_CTRL1, QMI8658_CTRL1_BASE) &&
-             writeReg(addr, QMI8658_REG_CTRL7, QMI8658_CTRL7_ACC_GYRO_ENABLE);
+             writeReg(addr, QMI8658_REG_CTRL7, gyro_ ? QMI8658_CTRL7_ACC_GYRO_ENABLE : QMI8658_CTRL7_ACC_ENABLE);
     case BoardConfig::ImuType::None:
       return false;
   }
@@ -239,7 +248,7 @@ bool Imu::wake() {
 #else  // FREEINK_CAP_IMU — IMU absent.
 
 namespace freeink {
-bool Imu::begin() { return false; }
+bool Imu::begin(bool) { return false; }
 bool Imu::read(Sample&) { return false; }
 bool Imu::sleep() { return false; }
 bool Imu::wake() { return false; }

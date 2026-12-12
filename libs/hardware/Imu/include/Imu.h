@@ -21,12 +21,14 @@ class Imu {
     float gx, gy, gz;  // angular rate, degrees/second
   };
 
-  // Verifies WHO_AM_I and configures accel + gyro for the active board.
+  // Verifies WHO_AM_I and configures the sensors for the active board.
+  // gyro = false runs the accelerometer alone (low-power mode on the QMI8658) and
+  // read() then reports gx/gy/gz as 0.
   // Returns false when the active board has no IMU or the part doesn't identify.
-  bool begin();
+  bool begin(bool gyro = true);
   bool present() const { return begun_; }
 
-  // Reads one accel + gyro sample. Returns false on I2C error.
+  // Reads one sample. Returns false on I2C error.
   bool read(Sample& out);
 
   // Puts the sensors into hardware standby / power-down. Config registers are
@@ -40,6 +42,7 @@ class Imu {
 
  private:
   bool begun_ = false;
+  bool gyro_ = true;
   // The QMI8658 can legally appear at 0x6A or 0x6B depending on its SA0
   // strap. Keep the address found by begin() instead of repeatedly using the
   // board profile's preferred address.
