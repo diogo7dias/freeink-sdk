@@ -99,6 +99,9 @@ class FreeInkDisplay {
   // Panel part number when the board's probe identified one; nullptr otherwise.
   // Read-only like getControllerName().
   const char* getPanelName() const;
+  // How light the panel's four image gray levels look (black, dark, light,
+  // white; 0 = black, 255 = white). Even spacing when no driver is selected.
+  void imageGrayLevels(uint8_t levels[4]) const;
 
   // Runtime dimensions
   uint16_t getDisplayWidth() const { return displayWidth; }
@@ -310,6 +313,9 @@ class FreeInkDisplay {
   void requestResync(uint8_t settlePasses = 0);
   // True while book pages are presented (see PanelDriver::setReaderRefresh).
   void setReaderRefresh(bool reading);
+  // Picco SSD2677: keep the panel powered between fast reader pages. The caller
+  // must powerOffPanel() when the reader goes idle.
+  void setReaderPowerHold(bool hold);
   // True asks overlay passes for every gray level (see PanelDriver::setOverlayFullTone).
   void setOverlayFullTone(bool fullTone);
   // One-shot work to run while the next display call's page-turn waveform

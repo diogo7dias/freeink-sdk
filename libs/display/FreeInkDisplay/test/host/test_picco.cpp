@@ -566,6 +566,127 @@ static void expectOnePassTextAa(Ssd1677Driver& d, bool expected) {
   assert(lastRegister(bus, 0x22) == 0xCC);  // fast refresh also powers the panel back on
 }
 
+// Fast unlock: the first page after a wake is one fast waveform with every pixel
+// driven (old = ~new). Once only, and only for a fast frame.
+static void expectDriveAllWake2677(Ssd2677Driver& s) {
+  const Bytes page(48000, 0xCC);
+  for (const auto mode : {RefreshMode::Fast, RefreshMode::Half}) {
+    EpdBus bus;
+    s.begin(bus);
+    bus.clear();
+    s.requestDriveAllNextFast();
+    s.display(bus, page.data(), nullptr, mode, false);
+    unsigned refreshes = 0;
+    const Bytes *data = nullptr, *lut = nullptr;
+    for (const auto& w : bus.writes) {
+      refreshes += w.command == 0x12;
+      if (w.command == 0x10) data = &w.bytes;
+      if (w.command == 0x20) lut = &w.bytes;
+    }
+    const bool fast = mode == RefreshMode::Fast;
+    assert(refreshes == (fast ? 1u : 2u) && data && lut);
+    assert(*data == Bytes(96000, fast ? 0x5A : 0xFA));  // half: cleaned white to page
+    const auto* want = fast ? lut_picco_se0400_fast : lut_picco_se0400_full;
+    assert(*lut == Bytes(want, want + 535));
+    assert(!s._driveAllNext && !s._needsInitialFull && !s._glassUnknown);
+    assert(Bytes(s._old, s._old + 48000) == page);
+  }
+  // The next fast frame is an ordinary differential one.
+  EpdBus bus;
+  s.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  for (const auto& w : bus.writes)
+    if (w.command == 0x10) assert(w.bytes == Bytes(96000, 0xF0));
+}
+
+// Deferred refresh: start returns with the waveform running and the rails on, finish
+// waits and powers off, and the two together write what display() writes.
+static void expectAsync2677(Ssd2677Driver& s) {
+  const Bytes a(48000, 0xCC), b(48000, 0x3C);
+  s.setReaderRefresh(true);
+  EpdBus whole, split;
+  s.display(whole, a.data(), nullptr, RefreshMode::Full, false);
+  whole.clear();
+  s.display(whole, b.data(), nullptr, RefreshMode::Fast, false);
+  s.display(split, a.data(), nullptr, RefreshMode::Full, false);
+  split.clear();
+  assert(s.supportsAsyncDisplay());
+  split.busy = true;
+  assert(s.displayStart(split, b.data(), nullptr, RefreshMode::Fast, false));
+  assert(!s._needsPowerOn && split.writes.back().command == 0x12);
+  assert(Bytes(s._old, s._old + 48000) == b);  // the next frame diffs against this one
+  const unsigned waits = split.waits;
+  split.busy = false;
+  s.displayFinish(split, nullptr);
+  assert(s._needsPowerOn && split.waits == waits + 1);  // only the power-off: the panel was idle already
+  assert(split.writes.size() == whole.writes.size());
+  for (size_t i = 0; i < whole.writes.size(); ++i)
+    assert(split.writes[i].command == whole.writes[i].command && split.writes[i].bytes == whole.writes[i].bytes);
+  s.setReaderRefresh(false);
+}
+
+// Power hold: fast reader pages leave the rails on and the next one sends no power
+// command. Clean pages, the host's turnOff and sleep still power down.
+static void expectPowerHold2677(Ssd2677Driver& s) {
+  const Bytes a(48000, 0xCC), b(48000, 0x3C);
+  const auto count = [](const EpdBus& bus, uint8_t command) {
+    unsigned n = 0;
+    for (const auto& w : bus.writes) n += w.command == command;
+    return n;
+  };
+  EpdBus bus;
+  s.setReaderPowerHold(true);
+  s.setReaderRefresh(true);
+  s.display(bus, a.data(), nullptr, RefreshMode::Full, false);
+  assert(s._needsPowerOn);
+  s.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  assert(!s._needsPowerOn);
+  bus.clear();
+  s.display(bus, a.data(), nullptr, RefreshMode::Fast, false);
+  assert(count(bus, 0x04) == 0 && count(bus, 0x02) == 0);
+  s.display(bus, b.data(), nullptr, RefreshMode::Fast, true);
+  assert(s._needsPowerOn);
+  s.display(bus, a.data(), nullptr, RefreshMode::Fast, false);
+  bus.clear();
+  s.deepSleep(bus);
+  assert(bus.writes.size() == 2 && bus.writes[0].command == 0x02 && bus.writes[1].command == 0x07);
+  s.setReaderPowerHold(false);
+  s.begin(bus);
+  s.display(bus, a.data(), nullptr, RefreshMode::Full, false);
+  s.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  assert(s._needsPowerOn);  // off: every reader page powers down, as stock does
+  s.setReaderRefresh(false);
+}
+
+// An image as the first paint after a wake: one activation, and the page after it is
+// one clean refresh, with no clean to white and no drive-all left over.
+static void expectImageFirstPaint2677(Ssd2677Driver& s) {
+  const Bytes page(48000, 0xCC), dark(48000, 0xFF), light(48000, 0x00);
+  EpdBus bus;
+  s.begin(bus);
+  s.requestDriveAllNextFast();
+  bus.clear();
+  s.beginGrayscale(bus, page.data(), GrayscaleMode::Absolute, RefreshMode::Half, false);
+  s.copyGrayscaleLsb(bus, dark.data());
+  s.copyGrayscaleMsb(bus, light.data());
+  assert(bus.writes.empty());
+  s.displayGray(bus, page.data(), false, nullptr, true);
+  const auto refreshes = [&] {
+    unsigned n = 0;
+    for (const auto& w : bus.writes) n += w.command == 0x12;
+    return n;
+  };
+  assert(refreshes() == 1);
+  for (const auto& w : bus.writes)
+    if (w.command == 0x10) assert(w.bytes == Bytes(96000, 0x55));  // LSB only = code 01, dark gray
+  bus.clear();
+  s.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  assert(refreshes() == 1);
+  const Bytes* lut = nullptr;
+  for (const auto& w : bus.writes)
+    if (w.command == 0x20) lut = &w.bytes;
+  assert(lut && *lut == Bytes(lut_picco_se0400_full, lut_picco_se0400_full + 535));
+}
+
 static void expectPackedPairs(Ssd2677Driver& driver) {
   const size_t size = driver.geometry().bufferSize;
   Bytes high(size), low(size);
@@ -624,6 +745,9 @@ int main(int argc, char** argv) {
     EpdBus bus;
     s.begin(bus);
     expectPackedPairs(s);
+    uint8_t levels[4];
+    s.imageGrayLevels(levels);
+    assert(levels[0] == 0 && levels[1] == 92 && levels[2] == 199 && levels[3] == 255);
     assert(lastRegister(bus, 0x00) == 0x27 && lastRegister(bus, 0xE9) == 0x01);
     if (argc > 2 && !strcmp(argv[2], "textaa")) {
       expectOnePassTextAa2677(s);
@@ -866,6 +990,10 @@ int main(int argc, char** argv) {
       if (w.command == 0x20) assert(w.bytes == Bytes(lut_picco_se0400_full, lut_picco_se0400_full + 535));
     expectNightGray2677(s);
     expectDarkGray2677(s);
+    expectDriveAllWake2677(s);
+    expectAsync2677(s);
+    expectPowerHold2677(s);
+    expectImageFirstPaint2677(s);
     std::printf("Picco se0400: probe, init, packing and refresh passed\n");
     return 0;
   }

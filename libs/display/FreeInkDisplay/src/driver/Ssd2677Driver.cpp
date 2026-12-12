@@ -195,9 +195,20 @@ void Ssd2677Driver::begin(EpdBus& bus) {
 }
 
 void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  if (displayStart(bus, fb, prev, mode, turnOff)) displayFinish(bus, fb);
+}
+
+bool Ssd2677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode,
+                                 bool turnOff) {
   (void)prev;  // unused: single-buffer host passes null; we track our own old plane
   _textAa.invalidate();
   _imageRetained = false;
+  // Wake in one flash: the host asked for the first page over unknown glass (a
+  // sleep screen). Every pixel gets a transition drive from the fast waveform
+  // below, in place of the clean to white plus a full paint.
+  const bool driveAll = _driveAllNext && mode == RefreshMode::Fast && _old != nullptr;
+  _driveAllNext = false;
+  if (driveAll) _needsInitialFull = _glassUnknown = false;
   // First paint after init clears the panel with the full waveform (stock forces
   // mode 0 on the first frame).
   if (_needsInitialFull) mode = RefreshMode::Full;
@@ -220,7 +231,7 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
     powerAndRefresh(bus, !fast || turnOff);
     if (_old) memcpy(_old, fb, geometry().bufferSize);
     _needsInitialFull = false;
-    return;
+    return false;
   }
   // Old plane = our retained last-displayed frame (seeded white in begin). A
   // differential refresh needs old to match the glass; without this the panel
@@ -247,6 +258,8 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
     memset(_old, 0xFF, size);
   }
   _glassUnknown = false;
+  if (driveAll)
+    for (uint32_t i = 0; i < size; ++i) _old[i] = static_cast<uint8_t>(~fb[i]);
   bool redraw = reading;
   if (mode == RefreshMode::Fast && !redraw && _old) {
     uint32_t changed = 0;
@@ -265,10 +278,27 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   // Real old plane for every mode: old == new gives each pixel the no-change drive.
   sendPacked(bus, _old, fb);
   const auto* fastLut = redraw ? lut_picco_se0400_fast : lut_picco_se0400_mode3;
-  const bool keepPower = mode == RefreshMode::Fast && !redraw;
-  refreshWith(bus, mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, !keepPower);
-  if (_old) memcpy(_old, fb, size);  // new becomes old for the next frame
+  const bool keepPower = mode == RefreshMode::Fast && (!redraw || (_readerPowerHold && _readerRefresh && !turnOff));
+  bus.cmd(CMD_LUT);
+  bus.data(mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, LUT_LEN);
+  startRefresh(bus);
+  _finishPowerOff = !keepPower;
+  // BUSY can trail the command. See it assert here (normally at once), so a finish
+  // that comes late does not sit out the wait for an edge that has passed.
+  const unsigned long start = millis();
+  while (!bus.isBusy() && millis() - start < 20) delay(1);
+  _finishSawBusy = bus.isBusy();
+  // New becomes old for the next frame. The controller has its own copy, so this
+  // is safe during the waveform and displayFinish() needs no framebuffer.
+  if (_old) memcpy(_old, fb, size);
   _needsInitialFull = false;
+  return true;
+}
+
+void Ssd2677Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+  (void)fb;
+  if (!_finishSawBusy || bus.isBusy()) bus.waitRefreshComplete("refresh");
+  if (_finishPowerOff) powerOffBetweenFrames(bus);
 }
 
 void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive) {
@@ -313,10 +343,14 @@ void Ssd2677Driver::powerOn(EpdBus& bus) {
   }
 }
 
-void Ssd2677Driver::powerAndRefresh(EpdBus& bus, bool turnOff) {
+void Ssd2677Driver::startRefresh(EpdBus& bus) {
   powerOn(bus);
   bus.cmd(CMD_REFRESH);
   bus.data(0x00);
+}
+
+void Ssd2677Driver::powerAndRefresh(EpdBus& bus, bool turnOff) {
+  startRefresh(bus);
   bus.waitRefreshComplete("refresh");
   if (turnOff) powerOffBetweenFrames(bus);
 }
@@ -456,6 +490,7 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
       sendPacked(bus, _old, _lsb);
       refreshWith(bus, lut_picco_se0400_image, turnOff);
       _imageRetained = true;
+      _driveAllNext = _glassUnknown = false;  // the image drove every pixel: no sleep face left to clear
     }
     _needsInitialFull = true;
     return;
@@ -519,6 +554,20 @@ bool Ssd2677Driver::displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* 
 void Ssd2677Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
   // A skipped text pass still owes the caller its deferred B/W page.
   if (_textAa.active()) display(bus, bw ? bw : _textAa.base(), nullptr, RefreshMode::Fast, true);
+}
+
+// Measured on a Picco (SE0400NQW47) with a gray chart through the sleep image
+// path: dark and light gray at about 0.36 and 0.78 of the way from black to
+// white. The Sticky's glass is not measured and keeps even spacing.
+void Ssd2677Driver::imageGrayLevels(uint8_t levels[4]) const {
+  if (isSticky()) {
+    PanelDriver::imageGrayLevels(levels);
+    return;
+  }
+  levels[0] = 0;
+  levels[1] = 92;
+  levels[2] = 199;
+  levels[3] = 255;
 }
 
 void Ssd2677Driver::deepSleep(EpdBus& bus) {

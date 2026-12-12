@@ -5,3 +5,9 @@ libs/hardware/InputManager/include/InputManager.h
 libs/hardware/InputManager/src/InputManager.cpp
 # Upstream Free-Ink SDK single-file frontlight driver
 libs/hardware/FrontlightManager/src/FrontlightManager.cpp
+# Upstream Free-Ink display sources and host test, kept whole so upstream commits port by hand
+libs/display/FreeInkDisplay/include/FreeInkDisplay.h
+libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp
+libs/display/FreeInkDisplay/src/driver/PanelDriver.h
+libs/display/FreeInkDisplay/src/driver/Ssd2677Driver.cpp
+libs/display/FreeInkDisplay/test/host/test_picco.cpp

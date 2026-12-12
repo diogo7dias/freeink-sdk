@@ -84,6 +84,15 @@ class PanelDriver {
   // --- lifecycle ---
   virtual void begin(EpdBus& bus) = 0;
   virtual void deepSleep(EpdBus& bus) = 0;
+  // How light the four image gray levels (black, dark, light, white) look on
+  // the panel, 0 = black to 255 = white, as measured with a gray chart. Image
+  // dithering quantizes to these. Unmeasured panels report even spacing.
+  virtual void imageGrayLevels(uint8_t levels[4]) const {
+    levels[0] = 0;
+    levels[1] = 85;
+    levels[2] = 170;
+    levels[3] = 255;
+  }
   // Called only after the host's complete frame (including grayscale) finishes.
   // Retain controller RAM and the partial-refresh baseline; never reset/sleep.
   virtual void powerOffBetweenFrames(EpdBus& bus) { (void)bus; }
@@ -243,6 +252,9 @@ class PanelDriver {
   // --- optional, controller-specific hooks (no-op by default) ---
   virtual void requestResync(uint8_t settlePasses) { (void)settlePasses; }
   virtual void setReaderRefresh(bool reading) { (void)reading; }
+  // Leave the rails on after a fast reader page, so the next turn skips the
+  // power-up. The host must call powerOff() once the reader sits idle.
+  virtual void setReaderPowerHold(bool hold) { (void)hold; }
   virtual void setOverlayFullTone(bool fullTone) { (void)fullTone; }
   virtual void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) {
     (void)hook;
