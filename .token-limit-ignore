@@ -3,3 +3,5 @@ libs/hardware/BoardConfig/include/BoardConfig.h
 # Upstream Free-Ink SDK single-file touch/button driver
 libs/hardware/InputManager/include/InputManager.h
 libs/hardware/InputManager/src/InputManager.cpp
+# Upstream Free-Ink SDK single-file frontlight driver
+libs/hardware/FrontlightManager/src/FrontlightManager.cpp

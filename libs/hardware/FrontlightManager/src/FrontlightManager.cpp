@@ -385,6 +385,12 @@ bool FrontlightManager::piccoUpdate(const uint8_t reg, const uint8_t mask, const
   return piccoWrite(reg, static_cast<uint8_t>((current & ~mask) | (value & mask)));
 }
 
+// LM3630A fade code for turning on and for level changes: 0 = none, 1 = 261 ms,
+// 2 = 522 ms, doubling to 7 (TI SNVS974B, Tables 11 and 12). The chip runs the
+// fade itself. Turning off stays instant: applyPicco() puts the chip to sleep at
+// once, and a fade there would hold up the caller and deep sleep.
+constexpr uint8_t PICCO_FADE_CODE = 1;
+
 bool FrontlightManager::configurePicco() {
   // The LM3630A-style controller needs time to leave software sleep before
   // brightness/current writes (also used by the Linux lm3630a driver). Only
@@ -398,6 +404,8 @@ bool FrontlightManager::configurePicco() {
   bool ok = piccoWrite(0x50, 0x03);
   ok = piccoUpdate(0x01, 0x07, 0x00) && ok;
   ok = piccoWrite(0x02, 0x38) && ok;
+  ok = piccoWrite(0x07, PICCO_FADE_CODE << 3) && ok;                    // T_START [5:3], T_SHUT [2:0] = 0
+  ok = piccoWrite(0x08, PICCO_FADE_CODE << 3 | PICCO_FADE_CODE) && ok;  // T_UP [5:3], T_DOWN [2:0]
   _i2cConfigured = ok;
   if (!ok) LOG_ERR("FrontlightMgr", "Picco frontlight configuration failed");
   return ok;

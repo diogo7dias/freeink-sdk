@@ -71,6 +71,7 @@ int main() {
   assert(Wire.visible());   // first on must work without moving a slider
   assert(Wire.rejectedWrites == 0);
   assert(Wire.regs[4] > 0 && (Wire.regs[0] & 2));
+  assert(Wire.regs[7] == 0x08 && Wire.regs[8] == 0x09);  // 261 ms fades: on, up, down; off is instant
   const auto awakeTime = fakeNow;
   light.setBrightness(56);
   light.setColorTemperature(0);
