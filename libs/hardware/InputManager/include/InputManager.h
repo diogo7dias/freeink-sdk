@@ -107,6 +107,10 @@ class InputManager {
     MultiTouchPoint points[MAX_TOUCH_CONTACTS];
   };
 
+  // TMA525C only: INT is low, a report waits to be read. A bare pin read, so an
+  // idle loop can check it every few ms. False on every other controller.
+  bool isTouchReportPending() const;
+
   // True if this board has a touch controller configured.
   bool hasTouch() const;
   // Park the GT911 in its Sleep mode (true) or bring it back (false). Sleep

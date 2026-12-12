@@ -275,8 +275,10 @@ int main() {
     in2.update();
 
     // Down and up queued together are drained in one poll: the tap is not late.
+    assert(!in2.isTouchReportPending());
     Wire.push(touchReport(100, 200, 0));
     Wire.push(contacts({}));
+    assert(in2.isTouchReportPending());  // an idle loop ends its sleep on this
     fakeNow += 20;
     in2.update();
     assert(Wire.reports.empty() && in2.wasTouchTap(tx, ty));

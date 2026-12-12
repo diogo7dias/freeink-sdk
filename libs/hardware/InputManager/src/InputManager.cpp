@@ -636,6 +636,12 @@ bool InputManager::hasTouch() const {
 #endif
 }
 
+bool InputManager::isTouchReportPending() const {
+  const auto& t = BoardConfig::ACTIVE.touch;
+  return t.controller == BoardConfig::TouchController::Tma525c && hasTouch() && t.irq >= 0 &&
+         digitalRead(t.irq) == LOW;
+}
+
 InputManager::TouchPoint InputManager::getTouchPoint() const { return touchPoint; }
 
 bool InputManager::supportsMultiTouch() const {
