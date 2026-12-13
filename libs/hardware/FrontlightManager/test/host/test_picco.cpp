@@ -58,6 +58,26 @@ void testBrightnessRamp(FrontlightManager& light) {
     light.on();
     assert(Wire.visible() && setting() == minimum);
   }
+
+  // Every 5% brightness step and every 10% warmth step must produce a distinct hardware setting.
+  for (unsigned brightness = 1; brightness <= 100; ++brightness) {
+    light.setBrightness(brightness);
+    for (unsigned warmth = 0; warmth < 100; warmth += 10) {
+      light.setColorTemperature(warmth);
+      const auto first = setting();
+      light.setColorTemperature(warmth + 10);
+      assert(setting() != first);
+    }
+  }
+  for (unsigned warmth = 0; warmth <= 100; ++warmth) {
+    light.setColorTemperature(warmth);
+    for (unsigned brightness = 5; brightness < 100; brightness += 5) {
+      light.setBrightness(brightness);
+      const auto first = setting();
+      light.setBrightness(brightness + 5);
+      assert(setting() != first);
+    }
+  }
 }
 }  // namespace
 

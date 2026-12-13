@@ -412,6 +412,7 @@ bool FrontlightManager::configurePicco() {
 }
 
 void FrontlightManager::applyPicco() {
+  const freeink::I2cBusLock busLock;
   if (_brightness == 0) {
     // Off: clear both channel-enable bits, then set reg0 bit 7 (standby), as
     // stock's sleep path FUN_42008f64 does. The on path clears it again.
