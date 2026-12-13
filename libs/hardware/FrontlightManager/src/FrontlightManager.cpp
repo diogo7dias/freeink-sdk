@@ -448,12 +448,19 @@ void FrontlightManager::applyPicco() {
   const uint8_t coolCur = coolOn ? blend(2) : 0;
   const uint8_t warmCur = warmOn ? blend(3) : 0;
 
-  piccoWrite(0x03, coolPwm);  // cool brightness
-  piccoWrite(0x04, warmPwm);  // warm brightness
-  piccoUpdate(0x05, 0x1f, coolCur);
-  piccoUpdate(0x06, 0x1f, warmCur);
-  piccoUpdate(0x00, 0x14, coolPwm ? 0x04 : 0x00);  // cool channel enable
-  piccoUpdate(0x00, 0x0b, warmPwm ? 0x02 : 0x00);  // warm channel enable
+  const auto writeAll = [&]() {
+    bool ok = piccoWrite(0x03, coolPwm);   // cool brightness
+    ok = piccoWrite(0x04, warmPwm) && ok;  // warm brightness
+    ok = piccoUpdate(0x05, 0x1f, coolCur) && ok;
+    ok = piccoUpdate(0x06, 0x1f, warmCur) && ok;
+    ok = piccoUpdate(0x00, 0x14, coolPwm ? 0x04 : 0x00) && ok;  // cool channel enable
+    ok = piccoUpdate(0x00, 0x0b, warmPwm ? 0x02 : 0x00) && ok;  // warm channel enable
+    return ok;
+  };
+  if (!writeAll() && (!configurePicco() || !writeAll())) {
+    _i2cConfigured = false;
+    LOG_ERR("FrontlightMgr", "Picco frontlight write failed");
+  }
 }
 #endif
 

@@ -108,6 +108,20 @@ int main() {
   assert(!Wire.visible() && loggedErrors > 0);
   light.setBrightness(56);
   assert(Wire.visible());
+  // A transient dropped register write retries once and still lands the new level.
+  Wire.failRegister = 3;
+  light.setColorTemperature(0);
+  light.setBrightness(80);
+  const auto target80 = setting();
+  assert(Wire.visible() && target80[0] > cool);
+  // A persistent bus outage logs and clears _i2cConfigured so recovery re-initializes.
+  const unsigned errorsBefore = loggedErrors;
+  Wire.present = false;
+  light.setBrightness(40);
+  assert(loggedErrors > errorsBefore);
+  Wire.present = true;
+  light.setBrightness(80);
+  assert(Wire.visible() && setting() == target80);
   testBrightnessRamp(light);
   std::puts(
       "Picco frontlight: first on, wake timing, saved level, warm/cool, retry, and smooth brightness ramp passed");
