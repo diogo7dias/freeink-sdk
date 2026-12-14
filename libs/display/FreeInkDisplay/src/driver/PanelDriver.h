@@ -238,6 +238,19 @@ class PanelDriver {
     (void)h;
     return false;
   }
+  // Whole-panel picture in 16 measured grays, shown from any glass. `levels` holds two pixels a
+  // byte (first in the high nibble) in panel rows, 0 = white .. 15 = black. gray16Tones() gives how
+  // light each level looks, 0 = the panel's black .. 255 = its white. False: not on this panel.
+  virtual bool gray16Tones(uint8_t tones[16]) const {
+    (void)tones;
+    return false;
+  }
+  virtual bool displayGray16Image(EpdBus& bus, const uint8_t* levels) {
+    (void)bus;
+    (void)levels;
+    return false;
+  }
+
   virtual bool displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w,
                                                uint16_t h) {
     (void)bus;

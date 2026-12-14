@@ -10,6 +10,7 @@
 #include "src/driver/Ssd1677Driver.h"
 #include "src/driver/Ssd2677Driver.h"
 #include "src/lut/Ssd1677Luts.h"
+#include "src/lut/Ssd2677Gray16.h"
 #include "src/lut/Ssd2677Luts.h"
 #undef private
 
@@ -712,6 +713,64 @@ static void expectPackedPairs(Ssd2677Driver& driver) {
   }
 }
 
+// 16-gray picture: every pixel ends with no net drive owed and gets its level's calibrated path
+// from the cleaned page, and the status box drives only its own pixels.
+static void expectGray16(Ssd2677Driver& s) {
+  struct Frame {
+    Bytes data, lut;
+  };
+  const auto framesOf = [](const EpdBus& bus) {
+    std::vector<Frame> frames;
+    Frame f;
+    for (const auto& w : bus.writes) {
+      if (w.command == 0x10) f.data = w.bytes;
+      if (w.command == 0x20) f.lut = w.bytes;
+      if (w.command == 0x12) frames.push_back(f);
+    }
+    return frames;
+  };
+  const auto doseAt = [](const Frame& f, size_t pixel) {
+    return ssd2677LutDose(f.lut.data(), 1 + ((f.data[pixel / 4] >> (6 - 2 * (pixel % 4))) & 3));
+  };
+  const PanelGeometry g = s.geometry();
+  Bytes levels(g.bufferSize * 4);
+  for (size_t i = 0; i < levels.size(); ++i) levels[i] = static_cast<uint8_t>((2 * i % 16) << 4 | (2 * i + 1) % 16);
+  uint8_t tones[16];
+  assert(s.gray16Tones(tones) && tones[0] == 255 && tones[15] == 0);
+  for (unsigned l = 1; l < 16; ++l) assert(tones[l] < tones[l - 1]);
+
+  EpdBus bus;
+  assert(s.displayGray16Image(bus, levels.data()));
+  const auto frames = framesOf(bus);
+  assert(frames.size() == 8);  // 3 give-back, 2 clears, deep, black, white
+  for (unsigned l = 0; l < 16; ++l) {
+    int owed = 0;
+    for (const auto& f : frames) owed += doseAt(f, l);
+    assert(owed == 0);
+    for (unsigned i : {0u, 1u, 2u}) assert(doseAt(frames[i], l) <= 0);
+    for (unsigned i : {3u, 4u}) assert(frames[i].lut == Bytes(lut_picco_se0400_full, lut_picco_se0400_full + 535));
+    assert(doseAt(frames[5], l) == kGray16Deep[l]);
+    assert(doseAt(frames[6], l) == kGray16Black[l]);
+    assert(doseAt(frames[7], l) == -kGray16White[l]);
+  }
+  assert(s._needsPowerOn && s._needsInitialFull);
+
+  Bytes fb(g.bufferSize, 0xFF);
+  fb[g.widthBytes * 5 + 1] = 0x0F;  // row 5: pixels 8..11 black, 12..15 white
+  bus.clear();
+  assert(s.displayRetainedGrayscaleOverlay(bus, fb.data(), 8, 5, 8, 1));
+  const auto box = framesOf(bus);
+  assert(box.size() == 2);
+  for (size_t p = 0; p < static_cast<size_t>(g.width) * g.height; ++p) {
+    const size_t start = static_cast<size_t>(g.width) * 5 + 8;
+    const int want = p < start || p >= start + 8 ? 0 : p < start + 4 ? 24 : -24;
+    assert(doseAt(box[0], p) + doseAt(box[1], p) == want);
+  }
+  // The next black-and-white frame takes over, and the box no longer has a picture to sit on.
+  s.display(bus, fb.data(), nullptr, RefreshMode::Fast, true);
+  assert(!s.displayRetainedGrayscaleOverlay(bus, fb.data(), 8, 5, 8, 1));
+}
+
 int main(int argc, char** argv) {
   const char* which = argc > 1 ? argv[1] : "yrd";
   static const uint8_t yrd[10] = {0xCA, 0xFE, 0x00, 0x16, 0x77, 0x02, 0x10, 0x01, 0x00, 0x91};
@@ -745,6 +804,9 @@ int main(int argc, char** argv) {
     EpdBus bus;
     s.begin(bus);
     expectPackedPairs(s);
+    expectGray16(s);
+    bus.clear();
+    s.begin(bus);
     uint8_t levels[4];
     s.imageGrayLevels(levels);
     assert(levels[0] == 0 && levels[1] == 92 && levels[2] == 199 && levels[3] == 255);

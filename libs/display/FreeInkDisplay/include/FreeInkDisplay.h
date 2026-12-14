@@ -323,6 +323,10 @@ class FreeInkDisplay {
   // display or write its frame buffer, and runs with the caller's locks held
   // (see PanelDriver::setRefreshIdleHook). Only drivers that support it run it.
   void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx);
+  // A whole picture in 16 grays (see PanelDriver::displayGray16Image). False, with nothing painted,
+  // on a panel without them or while the display is inverted.
+  bool gray16Tones(uint8_t tones[16]) const;
+  bool displayGray16Image(const uint8_t* levels);
   // Physical-pixel rectangle; restore=true removes the overlay from the retained gray image.
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore = false);
   void skipInitialResync();

@@ -969,6 +969,19 @@ void FreeInkDisplay::displayGrayCalibration(uint16_t customX, uint16_t customY, 
   _driver->displayGrayCalibration(_bus, frameBuffer, customX, customY, customW, customH);
 }
 
+bool FreeInkDisplay::gray16Tones(uint8_t tones[16]) const { return _driver && !_inverted && _driver->gray16Tones(tones); }
+
+bool FreeInkDisplay::displayGray16Image(const uint8_t* levels) {
+  if (!_driver || _inverted || !levels) return false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  cancelGrayscalePass();
+  if (!_driver->displayGray16Image(_bus, levels)) return false;
+  _shadowValid = false;
+  _redRamSynced = false;
+  return true;
+}
+
 bool FreeInkDisplay::displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                                                     bool restore) {
   if (!_driver || _inverted || !frameBuffer || !w || !h || x >= getDisplayWidth() || y >= getDisplayHeight() ||

@@ -89,11 +89,17 @@ class Ssd2677Driver : public PanelDriver {
   bool canUpdateGrayscaleWindow() const override { return _grayPending && _textAa.canUpdateWindow(); }
   bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
 #if FREEINK_DEVICE_PICCO
+  bool gray16Tones(uint8_t tones[16]) const override;
+  bool displayGray16Image(EpdBus& bus, const uint8_t* levels) override;
   bool displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w,
                                        uint16_t h) override;
 #endif
 
  private:
+#if FREEINK_DEVICE_PICCO
+  void gray16Pass(EpdBus& bus, const uint8_t* levels, const uint8_t doses[16], bool towardBlack);
+  void overlayOnGray16(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
+#endif
   void initPanel(EpdBus& bus);
   void latchOtpWaveform(EpdBus& bus, uint8_t code);
   // exclusive: clear the high bit wherever the low bit is set.
@@ -120,6 +126,7 @@ class Ssd2677Driver : public PanelDriver {
   bool _grayMaskReady = false;
   bool _absoluteGray = false;  // the current gray pass began as a complete image
   bool _imageRetained = false;  // Picco: _old/_lsb still hold the image planes on the glass
+  bool _imageGray16 = false;    // the retained picture has 16 grays: its planes are not kept
   uint8_t* _lsb = nullptr;  // retained LSB mask: the renderer reuses its buffer for the MSB pass
   uint8_t* _old = nullptr;  // retained old plane (last displayed frame); host is single-buffer
                             // so `prev` is always null — mirror stock's obj+0x1020, seeded white

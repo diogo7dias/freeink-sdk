@@ -6,6 +6,7 @@
 
 #include <cstring>
 
+#include "../lut/Ssd2677Gray16.h"
 #include "../lut/Ssd2677Luts.h"
 #include "esp_heap_caps.h"
 
@@ -490,6 +491,7 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
       sendPacked(bus, _old, _lsb);
       refreshWith(bus, lut_picco_se0400_image, turnOff);
       _imageRetained = true;
+      _imageGray16 = false;
       _driveAllNext = _glassUnknown = false;  // the image drove every pixel: no sleep face left to clear
     }
     _needsInitialFull = true;
@@ -516,11 +518,108 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
 }
 
 #if FREEINK_DEVICE_PICCO
+bool Ssd2677Driver::gray16Tones(uint8_t tones[16]) const {
+  if (isSticky()) return false;
+  memcpy(tones, kGray16Tones, 16);
+  return true;
+}
+
+// One pass: each pixel takes doses[its level] frames, at most three different ones besides 0
+// (code 11, undriven).
+void Ssd2677Driver::gray16Pass(EpdBus& bus, const uint8_t* levels, const uint8_t doses[16], bool towardBlack) {
+  uint8_t byCode[4] = {}, codes[16];
+  unsigned used = 0;
+  for (unsigned l = 0; l < 16; ++l) {
+    codes[l] = 3;
+    if (!doses[l]) continue;
+    unsigned c = 0;
+    while (c < used && byCode[c] != doses[l]) ++c;
+    if (c == used) byCode[used++] = doses[l];
+    codes[l] = static_cast<uint8_t>(c);
+  }
+  static uint8_t chunk[1024];
+  const uint32_t bytes = geometry().bufferSize * 4;  // two pixels a byte
+  powerOn(bus);
+  bus.cmd(CMD_DATA);
+  {
+    EpdBus::Transaction txn(bus);
+    uint16_t n = 0;
+    for (uint32_t i = 0; i < bytes; i += 2) {
+      const uint8_t a = levels[i], b = levels[i + 1];
+      chunk[n++] = static_cast<uint8_t>(codes[a >> 4] << 6 | codes[a & 15] << 4 | codes[b >> 4] << 2 | codes[b & 15]);
+      if (n == sizeof(chunk)) {
+        txn.writeBytes(chunk, n);
+        n = 0;
+      }
+    }
+    if (n) txn.writeBytes(chunk, n);
+  }
+  static uint8_t lut[LUT_LEN];
+  buildGray16Pass(lut, byCode, towardBlack);
+  refreshWith(bus, lut, false);
+}
+
+bool Ssd2677Driver::displayGray16Image(EpdBus& bus, const uint8_t* levels) {
+  if (isSticky()) return false;
+  _textAa.invalidate();
+  _grayPending = _grayMaskReady = _absoluteGray = _imageRetained = false;
+  // A dark level ends up to 25 frames toward black. Give that back first, under the clears, so
+  // nothing is owed when the panel sleeps: the next boot does not know what is on the glass.
+  for (unsigned shift = 0; shift < 6; shift += 2) {
+    uint8_t doses[16];
+    for (unsigned l = 0; l < 16; ++l) doses[l] = static_cast<uint8_t>(((gray16NetDose(l) >> shift) & 3) << shift);
+    gray16Pass(bus, levels, doses, false);
+  }
+  // The grays were measured from this state: two stock full refreshes of an all-white page.
+  for (int i = 0; i < 2; ++i) {
+    sendPacked(bus, nullptr, nullptr);
+    refreshWith(bus, lut_picco_se0400_full, false);
+  }
+  gray16Pass(bus, levels, kGray16Deep, true);
+  gray16Pass(bus, levels, kGray16Black, true);
+  gray16Pass(bus, levels, kGray16White, false);
+  powerOffBetweenFrames(bus);
+  _imageRetained = _imageGray16 = true;
+  _driveAllNext = _glassUnknown = false;  // the image drove every pixel
+  _needsInitialFull = true;
+  return true;
+}
+
+// Black and white pixels of fb's rectangle over a 16-gray picture; everything else undriven.
+void Ssd2677Driver::overlayOnGray16(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+  const PanelGeometry g = geometry();
+  static constexpr uint8_t dose[4] = {kGray16OverlayFrames, 0, 0, 0};
+  static uint8_t lut[LUT_LEN];
+  static uint8_t row[256];  // 2 bits a pixel
+  for (const bool black : {false, true}) {
+    powerOn(bus);
+    bus.cmd(CMD_DATA);
+    {
+      EpdBus::Transaction txn(bus);
+      for (uint16_t r = 0; r < g.height; ++r) {
+        memset(row, 0xFF, sizeof(row));
+        for (uint16_t c = x; r >= y && r < y + h && c < x + w; ++c) {
+          const bool inked = !(fb[static_cast<uint32_t>(r) * g.widthBytes + c / 8] & (0x80 >> (c % 8)));
+          if (inked == black) row[c / 4] &= static_cast<uint8_t>(~(3 << (6 - 2 * (c % 4))));
+        }
+        txn.writeBytes(row, static_cast<uint16_t>(g.widthBytes * 2));
+      }
+    }
+    buildGray16Pass(lut, dose, black);
+    refreshWith(bus, lut, black);
+  }
+}
+
 bool Ssd2677Driver::displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y,
                                                     uint16_t w, uint16_t h) {
   const PanelGeometry g = geometry();
   if (!_imageRetained || !w || !h || x >= g.width || y >= g.height || w > g.width - x || h > g.height - y)
     return false;
+  if (_imageGray16) {
+    if (!fb) return false;
+    overlayOnGray16(bus, fb, x, y, w, h);
+    return true;
+  }
   // Resend the image planes with the rectangle's pixels taken from fb (black 00, white 11).
   powerOn(bus);
   bus.cmd(CMD_DATA);
